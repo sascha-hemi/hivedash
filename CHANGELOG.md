@@ -5,6 +5,8 @@ All notable changes to HiveDash are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-29
+
 ### Added
 
 - Docker containers via **Portainer** and **Arcane** (both optional, usable side by side): the
