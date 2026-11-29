@@ -22,6 +22,20 @@ All notable changes to HiveDash are documented here. Format follows
 - Tiles show CPU and RAM as bars, a written status next to the dot, and the domain under the
   name. In the "small" tile size they shrink to name, status dot and bars.
 
+## [1.2.1] - 2026-11-29
+
+### Fixed
+
+- Signing in via OIDC (e.g. Authentik) worked up to the redirect back and then left you logged
+  out: the cookie carrying the handshake state shared its name with the login cookie, and
+  clearing the one deleted the other. The handshake state now lives in its own short-lived
+  `oidc_state` cookie. Password login was not affected.
+
+### Changed
+
+- The reverse proxies whose `X-Forwarded-*` headers are trusted can be set with
+  `FORWARDED_ALLOW_IPS` (Docker image; default `*`, as before).
+
 ## [1.2.0] - 2026-11-29
 
 ### Added
