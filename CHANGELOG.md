@@ -5,6 +5,23 @@ All notable changes to HiveDash are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- Docker containers via **Portainer** and **Arcane** (both optional, usable side by side): the
+  containers of each Docker host appear on the tile of the Proxmox guest that host runs as, and
+  a proxy host is tied to the exact container NPM forwards to. A Docker host that is no Proxmox
+  guest gets its own tile in a "Docker" section on the default dashboard. Container names are
+  included in the tile filter.
+
+### Changed
+
+- New look for the whole interface: a calmer, near-monochrome theme (light and dark), a floating
+  top bar, and bundled Geist fonts (no font CDN, works offline).
+- The dashboard opens with a summary - services online, guests running, average CPU and RAM in
+  use, plus one status cell per tile - and jump links to each section.
+- Tiles show CPU and RAM as bars, a written status next to the dot, and the domain under the
+  name. In the "small" tile size they shrink to name, status dot and bars.
+
 ## [1.2.1] - 2026-11-29
 
 ### Fixed

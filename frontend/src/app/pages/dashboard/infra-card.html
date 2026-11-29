@@ -1,46 +1,49 @@
 @if (tile.href) {
-  <a [href]="tile.href" target="_blank" rel="noopener" class="card card-sm">
+  <a [href]="tile.href" target="_blank" rel="noopener" class="hd-tile">
     <ng-container *ngTemplateOutlet="body"></ng-container>
   </a>
 } @else {
-  <div class="card card-sm">
+  <div class="hd-tile">
     <ng-container *ngTemplateOutlet="body"></ng-container>
   </div>
 }
 
 <ng-template #body>
-  <div class="card-body d-flex align-items-center gap-3">
+  <div class="hd-tile-head">
     @if (tile.logo_url) {
-      <span class="avatar avatar-md bg-white">
-        <img [src]="tile.logo_url" alt="" class="logo-img" />
-      </span>
+      <span class="hd-avatar has-logo"><img [src]="tile.logo_url" alt="" class="logo-img" /></span>
     } @else {
-      <span class="avatar avatar-md" [class]="avatarColorClass">{{ initials }}</span>
+      <span class="hd-avatar">{{ initials }}</span>
     }
-    <div class="flex-fill" style="min-width: 0">
-      <div class="d-flex align-items-center justify-content-between">
-        <div class="fw-bold text-truncate">{{ tile.name }}</div>
-        <span class="status-dot ms-2" [class]="dotClass" [title]="tile.status"></span>
-      </div>
-      <div class="text-secondary small text-truncate">
-        <span class="badge" [class.bg-purple-lt]="tile.kind === 'qemu'" [class.bg-yellow-lt]="tile.kind === 'lxc'">
-          {{ kindLabel }}
-        </span>
-        {{ 'tile.vmOnNode' | translate: { vmid: tile.vmid, node: tile.node } }}
-        @if (firstIp) {
-          · {{ firstIp }}
-        }
-      </div>
-      @if (cpuPercent != null || memLabel != null) {
-        <div class="d-flex gap-3 small text-secondary mt-1">
-          @if (cpuPercent != null) {
-            <span>{{ 'tile.cpu' | translate }} {{ cpuPercent }}%</span>
-          }
-          @if (memLabel != null) {
-            <span>{{ 'tile.ram' | translate }} {{ memLabel }}</span>
-          }
+    <div class="hd-tile-title">
+      <div class="hd-tile-name">{{ tile.name }}</div>
+      @if (firstIp) {
+        <div class="hd-tile-sub">{{ firstIp }}</div>
+      }
+    </div>
+    <span class="hd-status" [class.is-idle]="!running" [title]="tile.status">
+      <span class="hd-dot" [class.is-idle]="!running"></span>
+      <span class="hd-status-text">{{ statusKey ? (statusKey | translate) : tile.status }}</span>
+    </span>
+  </div>
+  @if (running && (cpuPercent != null || memLabel != null)) {
+    <div class="hd-stats">
+      @if (cpuPercent != null) {
+        <div class="hd-stat">
+          <span class="hd-bar is-cpu"><span [style.width.%]="cpuPercent"></span></span>
+          <div class="hd-stat-row"><span>{{ 'tile.cpu' | translate }}</span><b>{{ cpuPercent }} %</b></div>
+        </div>
+      }
+      @if (memLabel != null) {
+        <div class="hd-stat">
+          <span class="hd-bar"><span [style.width.%]="memPercent"></span></span>
+          <div class="hd-stat-row"><span>{{ 'tile.ram' | translate }}</span><b>{{ memLabel }}</b></div>
         </div>
       }
     </div>
-  </div>
+  }
+  @if (tile.containers?.length) {
+    <app-container-list [containers]="tile.containers!"></app-container-list>
+  }
+  <div class="hd-tile-meta">{{ tile.node }} · {{ kindLabel }} {{ tile.vmid }}</div>
 </ng-template>

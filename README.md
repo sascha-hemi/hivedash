@@ -45,6 +45,23 @@ waiting for the next reload. A periodic HTTP fallback check stays in place in ca
 WebSocket connection can't be established (e.g. behind a proxy without upgrade support).
 Login/session/admin management all run through the same FastAPI API.
 
+### Docker containers (Portainer / Arcane)
+
+Optionally, HiveDash also reads the containers managed by [Portainer](https://www.portainer.io)
+and/or [Arcane](https://getarcane.app) and resolves the chain **Proxmox guest → Docker host →
+containers**:
+
+- Each Docker host (a Portainer *environment* / Arcane *environment*) is matched to a Proxmox
+  guest by its address - IP first, else the guest's name - and its containers are listed on that
+  guest's tile.
+- An NPM proxy host is tied to one specific container when it forwards to a port that container
+  publishes on that host, or directly to the container's name/IP (NPM in the same Docker network).
+- A Docker host that isn't a Proxmox guest (bare metal, another hypervisor) is still shown, as
+  its own tile in a "Docker" section on the default dashboard.
+
+Set `PORTAINER_URL`/`PORTAINER_API_KEY` and/or `ARCANE_URL`/`ARCANE_API_KEY` (see
+`.env.example`). Both are read-only: HiveDash never starts, stops or changes a container.
+
 ### Login
 
 - **Local**: email/password, created by an admin (see `POST /api/admin/users` or the admin

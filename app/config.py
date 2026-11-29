@@ -22,6 +22,16 @@ class Settings:
     proxmox_token_secret: str = os.environ.get("PROXMOX_TOKEN_SECRET", "")
     proxmox_verify_ssl: bool = _bool("PROXMOX_VERIFY_SSL", False)
 
+    # Container managers (both optional, both can be used at once). Each manages one or more
+    # Docker hosts; their containers are shown on the Proxmox guest that host runs as.
+    portainer_url: str = os.environ.get("PORTAINER_URL", "").rstrip("/")
+    portainer_api_key: str = os.environ.get("PORTAINER_API_KEY", "")
+    portainer_verify_ssl: bool = _bool("PORTAINER_VERIFY_SSL", True)
+    arcane_url: str = os.environ.get("ARCANE_URL", "").rstrip("/")
+    arcane_api_key: str = os.environ.get("ARCANE_API_KEY", "")
+    arcane_verify_ssl: bool = _bool("ARCANE_VERIFY_SSL", True)
+    docker_poll_interval_seconds: int = max(1, int(os.environ.get("DOCKER_POLL_INTERVAL_SECONDS", "15")))
+
     # General
     # Split so Proxmox (CPU/RAM/status - the stats that actually change second to second) can be
     # polled much more often than NPM (proxy host list/online-flag - rarely changes, and hitting
@@ -81,6 +91,14 @@ class Settings:
     @property
     def proxmox_enabled(self) -> bool:
         return bool(self.proxmox_url and self.proxmox_token_id and self.proxmox_token_secret)
+
+    @property
+    def portainer_enabled(self) -> bool:
+        return bool(self.portainer_url and self.portainer_api_key)
+
+    @property
+    def arcane_enabled(self) -> bool:
+        return bool(self.arcane_url and self.arcane_api_key)
 
     @property
     def oidc_enabled(self) -> bool:

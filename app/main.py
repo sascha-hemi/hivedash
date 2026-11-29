@@ -17,9 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import get_current_user, get_current_user_ws
 from app.auth.bootstrap import ensure_bootstrap_admin
 from app.auth.routes import router as auth_router
+from app.clients.arcane import ArcaneClient
+from app.clients.containers import PortainerClient
 from app.clients.npm import NpmClient
 from app.clients.proxmox import ProxmoxClient
 from app.config import settings
+from app.containers_view import attach_containers
 from app.dashboard_view import apply_dashboard_overrides
 from app.db import admin_repository
 from app.db import repository
@@ -50,11 +53,28 @@ proxmox_client = (
     else None
 )
 
+# Container managers - both optional, both usable side by side. Each is polled on its own and
+# keeps its own error state, so one being down never hides the other's containers.
+container_clients: dict[str, PortainerClient | ArcaneClient] = {}
+if settings.portainer_enabled:
+    container_clients["portainer"] = PortainerClient(
+        settings.portainer_url, settings.portainer_api_key, settings.portainer_verify_ssl, settings.request_timeout_seconds
+    )
+if settings.arcane_enabled:
+    container_clients["arcane"] = ArcaneClient(
+        settings.arcane_url, settings.arcane_api_key, settings.arcane_verify_ssl, settings.request_timeout_seconds
+    )
+CONTAINER_SOURCE_URLS = {"portainer": settings.portainer_url, "arcane": settings.arcane_url}
+
 # Purely diagnostic now - dashboard content itself lives in the DB (see app/db/repository.py),
 # not here, so a process restart doesn't lose it.
 state: dict = {
     "npm_error": "not polled yet" if npm_client else "NPM not configured",
     "proxmox_error": "not polled yet" if proxmox_client else "Proxmox not configured",
+    # None for a source that isn't configured at all - unlike NPM/Proxmox these are optional
+    # extras, so "not set up" is the normal case and nothing to report.
+    "portainer_error": "not polled yet" if "portainer" in container_clients else None,
+    "arcane_error": "not polled yet" if "arcane" in container_clients else None,
     "generated_at": None,
 }
 
@@ -119,10 +139,45 @@ async def _build_dashboard_payload(session: AsyncSession, user: User) -> dict:
     hosts = await repository.load_proxy_hosts(session)
     guests = await repository.load_guests(session)
     merged = build_dashboard(hosts, guests, state["npm_error"], state["proxmox_error"])
+    merged = attach_containers(merged, guests, await repository.load_containers(session))
 
     items = await repository.load_resolved_dashboard_items(session, dashboard.id)
     categories = await repository.load_categories(session, dashboard.id)
     view = apply_dashboard_overrides(merged, items, categories)
+    view["errors"] = {
+        **view["errors"],
+        "portainer": state["portainer_error"],
+        "arcane": state["arcane_error"],
+    }
+
+    # Docker hosts that aren't a known Proxmox guest (bare metal, another hypervisor) have no
+    # tile to hang their containers on, so they get their own section instead of being dropped.
+    # Only on the default dashboard: that is the one that shows everything by definition, whereas
+    # a custom dashboard is opt-in per item and these have no item to opt in.
+    if dashboard.is_default and merged["docker_hosts"]:
+        view["sections"].append(
+            {
+                "id": None,
+                "name": "Docker",
+                "readonly": True,
+                "tiles": [
+                    {
+                        "type": "docker_host",
+                        # negative: never collides with a real DashboardItem id, which the
+                        # frontend uses as the tile's identity
+                        "item_id": -(index + 1),
+                        "category_id": None,
+                        "name": host["name"],
+                        "host": host["host"],
+                        "source": host["source"],
+                        "href": CONTAINER_SOURCE_URLS.get(host["source"]) or None,
+                        "logo_url": None,
+                        "containers": host["containers"],
+                    }
+                    for index, host in enumerate(merged["docker_hosts"])
+                ],
+            }
+        )
 
     return {
         "generated_at": state["generated_at"],
@@ -189,6 +244,39 @@ async def poll_proxmox_once() -> None:
     await ws_manager.broadcast()
 
 
+async def poll_containers_once(source: str) -> None:
+    client = container_clients[source]
+    try:
+        listing = await client.poll()
+    except Exception as exc:  # noqa: BLE001
+        # see poll_npm_once() on why the class name is the fallback
+        state[f"{source}_error"] = str(exc) or type(exc).__name__
+        logger.warning("%s poll failed: %s", source.capitalize(), exc)
+        return
+
+    async with get_sessionmaker()() as session:
+        await repository.replace_containers(
+            session, source, listing.containers, listing.incomplete_environments
+        )
+
+    state[f"{source}_error"] = (
+        "environment unreachable: " + ", ".join(sorted(listing.incomplete_environments))
+        if listing.incomplete_environments
+        else None
+    )
+    state["generated_at"] = datetime.now(timezone.utc).isoformat()
+    await ws_manager.broadcast()
+
+
+async def containers_poll_loop(source: str) -> None:
+    while True:
+        try:
+            await poll_containers_once(source)
+        except Exception:  # noqa: BLE001
+            logger.exception("Unexpected error in %s poll loop", source)
+        await asyncio.sleep(settings.docker_poll_interval_seconds)
+
+
 async def npm_poll_loop() -> None:
     while True:
         try:
@@ -245,6 +333,7 @@ async def lifespan(_: FastAPI):
         await ensure_bootstrap_admin(session)
         await repository.ensure_default_dashboard(session)
         await repository.delete_orphaned_rows(session)
+        await repository.delete_containers_of_other_sources(session, container_clients)
 
     if not settings.cookie_secret:
         logger.warning(
@@ -259,6 +348,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(proxmox_poll_loop()),
         asyncio.create_task(version_check_loop()),
         asyncio.create_task(housekeeping_loop()),
+        *(asyncio.create_task(containers_poll_loop(source)) for source in container_clients),
     ]
     yield
     for task in tasks:

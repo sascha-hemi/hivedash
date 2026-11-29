@@ -18,11 +18,13 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients import dashboard_icons
+from app.clients.containers import Container as ContainerDC
 from app.clients.npm import ProxyHost as ProxyHostDC
 from app.clients.proxmox import Guest as GuestDC
 from app.config import settings
 from app.db.models import (
     Category,
+    Container,
     CustomService,
     Dashboard,
     DashboardItem,
@@ -306,6 +308,78 @@ async def upsert_guests(
         await session.execute(delete(DashboardItem).where(DashboardItem.guest_id.in_(gone_row_ids)))
         await session.execute(delete(Guest).where(Guest.id.in_(gone_row_ids)))
     await session.commit()
+
+
+async def replace_containers(
+    session: AsyncSession,
+    source: str,
+    containers: list[ContainerDC],
+    incomplete_environments: Collection[str] = (),
+) -> None:
+    """Store one source's poll result. Only call this when that source's poll succeeded.
+
+    Nothing refers to a container row (no curation, no overrides), so unlike hosts and guests
+    there is no identity to preserve across polls: the source's rows are simply replaced. The one
+    exception are environments that could not be read this time - their rows stay as they are,
+    showing last-known data instead of vanishing for the length of the outage."""
+    keep = set(incomplete_environments)
+    stmt = delete(Container).where(Container.source == source)
+    if keep:
+        stmt = stmt.where(Container.environment_id.not_in(keep))
+    await session.execute(stmt)
+
+    now = _utcnow()
+    seen: set[tuple[str, str]] = set()
+    for c in containers:
+        key = (c.environment_id, c.name)
+        if c.source != source or c.environment_id in keep or key in seen:
+            continue
+        seen.add(key)
+        session.add(
+            Container(
+                source=source,
+                environment_id=c.environment_id,
+                environment_name=c.environment_name,
+                host=c.host,
+                name=c.name,
+                image=c.image,
+                state=c.state,
+                status=c.status,
+                ports=c.ports,
+                ip_addresses=c.ip_addresses,
+                last_seen_at=now,
+            )
+        )
+    await session.commit()
+
+
+async def delete_containers_of_other_sources(session: AsyncSession, configured: Collection[str]) -> None:
+    """Startup cleanup: a manager that was removed from the configuration is never polled again,
+    so nothing would ever replace (or remove) the containers it once reported."""
+    stmt = delete(Container)
+    if configured:
+        stmt = stmt.where(Container.source.not_in(set(configured)))
+    await session.execute(stmt)
+    await session.commit()
+
+
+async def load_containers(session: AsyncSession) -> list[ContainerDC]:
+    rows = (await session.execute(select(Container).order_by(Container.id))).scalars().all()
+    return [
+        ContainerDC(
+            source=r.source,
+            environment_id=r.environment_id,
+            environment_name=r.environment_name,
+            host=r.host,
+            name=r.name,
+            image=r.image,
+            state=r.state,
+            status=r.status,
+            ports=r.ports or [],
+            ip_addresses=r.ip_addresses or [],
+        )
+        for r in rows
+    ]
 
 
 async def delete_orphaned_rows(session: AsyncSession) -> None:

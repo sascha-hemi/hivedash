@@ -1,3 +1,10 @@
+/** Bar width for a 0..1 CPU fraction or a used/total pair - clamped, since Proxmox reports a
+ * guest briefly above 100% of its allocation now and then. */
+export function percent(part: number | null | undefined, whole: number | null | undefined = 1): number {
+  if (part == null || !whole) return 0;
+  return Math.min(100, Math.max(0, Math.round((part / whole) * 100)));
+}
+
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes == null) return '';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -8,6 +15,23 @@ export function formatBytes(bytes: number | null | undefined): string {
     i++;
   }
   return `${value.toFixed(1)} ${units[i]}`;
+}
+
+/** "1.2 / 4 GB" - both numbers in the unit of the total, so the pair stays short enough for a
+ * tile and the two values are directly comparable. */
+export function formatMemPair(used: number, total: number): string {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let divisor = 1;
+  while (total / divisor >= 1024 && i < units.length - 1) {
+    divisor *= 1024;
+    i++;
+  }
+  const fmt = (value: number) => {
+    const scaled = value / divisor;
+    return scaled >= 100 || Number.isInteger(scaled) ? scaled.toFixed(0) : scaled.toFixed(1);
+  };
+  return `${fmt(used)} / ${fmt(total)} ${units[i]}`;
 }
 
 /** Tabler's status-dot component takes a bg-{color} utility class. */
