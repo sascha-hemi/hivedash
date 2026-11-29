@@ -5,6 +5,8 @@ All notable changes to HiveDash are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-29
+
 ### Added
 
 - Tile filter on the dashboard: type to narrow down the tiles, `/` to jump into the field,
