@@ -4,10 +4,11 @@ import { TranslatePipe } from '@ngx-translate/core';
 
 import { formatMemPair, initials, kindLabel, percent } from '../../core/format';
 import { InfrastructureTile } from '../../core/models';
+import { ContainerList } from './container-list';
 
 @Component({
   selector: 'app-infra-card',
-  imports: [NgTemplateOutlet, TranslatePipe],
+  imports: [NgTemplateOutlet, TranslatePipe, ContainerList],
   templateUrl: './infra-card.html',
 })
 export class InfraCard {

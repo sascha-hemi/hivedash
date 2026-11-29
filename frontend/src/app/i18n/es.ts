@@ -71,6 +71,7 @@ export const es: Translations = {
     running: 'Activo',
     stopped: 'Detenido',
     customService: 'Servicio propio',
+    containers: '{{running}} de {{total}} contenedores activos',
   },
   admin: {
     shell: {

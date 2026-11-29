@@ -79,7 +79,8 @@
 
 .tile-wrapper > app-service-card,
 .tile-wrapper > app-infra-card,
-.tile-wrapper > app-custom-card {
+.tile-wrapper > app-custom-card,
+.tile-wrapper > app-docker-card {
   flex: 1;
   display: flex;
   flex-direction: column;

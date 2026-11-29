@@ -44,6 +44,16 @@
       }
     </div>
   }
+  @if (tile.container; as c) {
+    <div class="hd-tile-meta" [title]="c.image + ' · ' + (c.status || c.state)">
+      <i class="ti ti-brand-docker"></i> {{ c.name }} · {{ c.state }}
+      @if (tile.container_siblings) {
+        · +{{ tile.container_siblings }}
+      }
+    </div>
+  } @else if (tile.containers?.length) {
+    <app-container-list [containers]="tile.containers!"></app-container-list>
+  }
   @if (subLine) {
     <div class="hd-tile-meta">{{ subLine }}</div>
   }

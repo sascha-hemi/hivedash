@@ -73,6 +73,7 @@ export const de: Translations = {
     running: 'Läuft',
     stopped: 'Gestoppt',
     customService: 'Eigener Dienst',
+    containers: '{{running}} von {{total}} Containern laufen',
   },
   admin: {
     shell: {

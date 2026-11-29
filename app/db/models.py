@@ -158,6 +158,33 @@ class Guest(Base):
     last_seen_at: Mapped[datetime] = mapped_column(default=_utcnow)
 
 
+class Container(Base):
+    """Persisted mirror of app.clients.containers.Container, keyed by (source, environment,
+    name) - the name, not Docker's container id: updating an image re-creates the container
+    under a new id but the same name, and that is still "the same container" to the dashboard.
+
+    Purely a cache of the last successful poll (so a restart or a manager outage doesn't blank
+    it) - nothing references a row here, and no admin setting hangs off one."""
+
+    __tablename__ = "containers"
+    __table_args__ = (
+        UniqueConstraint("source", "environment_id", "name", name="uq_container_source_env_name"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str]  # "portainer" | "arcane"
+    environment_id: Mapped[str]
+    environment_name: Mapped[str]
+    host: Mapped[str | None] = mapped_column(default=None)
+    name: Mapped[str]
+    image: Mapped[str]
+    state: Mapped[str]
+    status: Mapped[str]
+    ports: Mapped[list[int]] = mapped_column(JSON, default=list)
+    ip_addresses: Mapped[list[str]] = mapped_column(JSON, default=list)
+    last_seen_at: Mapped[datetime] = mapped_column(default=_utcnow)
+
+
 class CustomService(Base):
     """A wholly admin-created service with no NPM/Proxmox counterpart at all (e.g. a device that's
     neither a proxy host nor a Proxmox guest). Unlike ProxyHost/Guest, discovery never touches this

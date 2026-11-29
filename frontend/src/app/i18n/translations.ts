@@ -72,6 +72,7 @@ export interface Translations {
     running: string;
     stopped: string;
     customService: string;
+    containers: string;
   };
   admin: {
     shell: {

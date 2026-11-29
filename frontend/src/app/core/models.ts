@@ -44,6 +44,17 @@ export interface VmStats {
   maxmem: number | null;
 }
 
+/** One Docker container, as reported by Portainer or Arcane (see app/containers_view.py). */
+export interface ContainerInfo {
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: number[];
+  source: 'portainer' | 'arcane';
+  environment: string;
+}
+
 export type TileSize = 'small' | 'medium' | 'large';
 
 export interface ServiceTileBase {
@@ -57,12 +68,19 @@ export interface ServiceTileBase {
   online: boolean | null;
   vm: VmStats | null;
   logo_url: string | null;
+  // the one container NPM forwards to, if that could be worked out ...
+  container?: ContainerInfo;
+  // how many other containers run in the same environment as `container`
+  container_siblings?: number;
+  // ... otherwise everything running on the matched guest
+  containers?: ContainerInfo[];
 }
 
 export interface InfrastructureTileBase extends VmStats {
   ip_addresses: string[];
   logo_url: string | null;
   href: string | null;
+  containers?: ContainerInfo[];
 }
 
 /** Every tile in a DashboardSection carries these regardless of underlying kind, so edit mode
@@ -85,12 +103,26 @@ export interface CustomTileBase {
 export type ServiceTile = ServiceTileBase & TileMeta & { type: 'service' };
 export type InfrastructureTile = InfrastructureTileBase & TileMeta & { type: 'infrastructure' };
 export type CustomTile = CustomTileBase & TileMeta & { type: 'custom' };
-export type Tile = ServiceTile | InfrastructureTile | CustomTile;
+/** A Docker host that isn't a known Proxmox guest. Not backed by a DashboardItem (item_id is
+ * negative) - it can't be reordered, hidden or categorized. */
+export interface DockerHostTile extends TileMeta {
+  type: 'docker_host';
+  name: string;
+  host: string | null;
+  source: 'portainer' | 'arcane';
+  href: string | null;
+  logo_url: null;
+  containers: ContainerInfo[];
+}
+
+export type Tile = ServiceTile | InfrastructureTile | CustomTile | DockerHostTile;
 
 export interface DashboardSection {
   id: number | null;
   name: string;
   tiles: Tile[];
+  // true for a section whose tiles aren't dashboard items (the Docker hosts) - not editable
+  readonly?: boolean;
 }
 
 export interface DashboardResponse {
@@ -98,7 +130,7 @@ export interface DashboardResponse {
   poll_interval_seconds: number;
   dashboard: { id: number; name: string; tile_size: TileSize };
   sections: DashboardSection[];
-  errors: { npm: string | null; proxmox: string | null };
+  errors: { npm: string | null; proxmox: string | null; portainer?: string | null; arcane?: string | null };
 }
 
 export interface AdminUser {

@@ -42,5 +42,8 @@
       }
     </div>
   }
+  @if (tile.containers?.length) {
+    <app-container-list [containers]="tile.containers!"></app-container-list>
+  }
   <div class="hd-tile-meta">{{ tile.node }} · {{ kindLabel }} {{ tile.vmid }}</div>
 </ng-template>

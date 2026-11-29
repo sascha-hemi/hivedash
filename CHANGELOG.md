@@ -5,6 +5,14 @@ All notable changes to HiveDash are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- Docker containers via **Portainer** and **Arcane** (both optional, usable side by side): the
+  containers of each Docker host appear on the tile of the Proxmox guest that host runs as, and
+  a proxy host is tied to the exact container NPM forwards to. A Docker host that is no Proxmox
+  guest gets its own tile in a "Docker" section on the default dashboard. Container names are
+  included in the tile filter.
+
 ### Changed
 
 - New look for the whole interface: a calmer, near-monochrome theme (light and dark), a floating

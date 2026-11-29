@@ -71,6 +71,7 @@ export const nl: Translations = {
     running: 'Actief',
     stopped: 'Gestopt',
     customService: 'Eigen dienst',
+    containers: '{{running}} van {{total}} containers actief',
   },
   admin: {
     shell: {

@@ -646,6 +646,43 @@ a.hd-tile:visited {
   font-size: 12px;
 }
 
+.hd-containers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hd-containers-head {
+  color: var(--hd-muted);
+  font-size: 13px;
+}
+
+.hd-container-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hd-container {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--hd-surface-2);
+  color: var(--hd-text);
+  font-family: var(--hd-mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hd-container.is-idle {
+  color: var(--hd-muted);
+}
+
 /* The "small" tile size puts six tiles in a row - too narrow for the full layout, so the tile
    drops its wordy parts and keeps name, status dot and bars. */
 @container (max-width: 230px) {
@@ -654,6 +691,7 @@ a.hd-tile:visited {
   }
   .hd-status-text,
   .hd-tile-meta,
+  .hd-container-chips,
   .hd-stat-row span {
     display: none;
   }

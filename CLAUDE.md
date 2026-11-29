@@ -54,6 +54,8 @@ python tests/test_admin_services.py    # "Dienste" page: global logo/name/url on
 python tests/test_admin_logos.py       # logo upload/list/delete + dangling-reference cleanup + image serving auth
 python tests/test_clients_live.py      # NpmClient/ProxmoxClient against a local fake HTTP server
 python tests/test_version_check.py     # pure version parsing/comparison logic, no network
+python tests/test_containers_view.py   # pure Proxmox-guest -> Docker-host -> container matching
+python tests/test_containers_live.py   # PortainerClient/ArcaneClient against a fake server + container storage
 python tests/test_security.py          # login brake, session invalidation, admin API validation, URL normalization
 ```
 
@@ -117,6 +119,25 @@ section for the tagged version.
 - `app/clients/npm.py`, `app/clients/proxmox.py` — one async httpx client per external API, each
   independent of FastAPI and of each other. Return plain dataclasses (`ProxyHost`, `Guest`). Guest
   IP lookup is best-effort (missing guest-agent, stopped LXC, etc. all just yield `[]`).
+- `app/clients/containers.py`, `app/clients/arcane.py` — optional Docker sources. `PortainerClient`
+  and `ArcaneClient` both expose `poll() -> ContainerListing` and return the same plain
+  `Container` dataclass (source, environment, the Docker host's address, name, image, state,
+  published ports, network IPs); `incomplete_environments` plays the role of Proxmox's
+  `incomplete_nodes`. Arcane renamed its route prefix in 3.0 (`/api/environments` →
+  `/api/agents`), so that client probes once and remembers. Written from Arcane's published
+  source/docs, not verified against a live instance.
+- `app/containers_view.py` — pure function `attach_containers(merged, guests, containers)`, run
+  on `build_dashboard()`'s output (so `merge.py` stays untouched): matches each environment's
+  Docker host to a guest (IP, else name - the same rule as merge), then adds `container` (+
+  `container_siblings`) to a service tile whose proxy host forwards to that container, or
+  `containers` (the guest's whole list) to a service/infrastructure tile; environments with no
+  matching guest come back as `docker_hosts`. `_build_dashboard_payload` turns those into a
+  read-only "Docker" section (`readonly: true`, tiles `type: "docker_host"` with negative
+  `item_id`s) on the **default dashboard only** - they have no `DashboardItem`, so they cannot
+  be curated, and a custom dashboard is opt-in per item. Containers are a pure cache table
+  (`Container` model, `repository.replace_containers` - replaced per source on each successful
+  poll, never referenced by anything), polled by `containers_poll_loop(source)` every
+  `DOCKER_POLL_INTERVAL_SECONDS`, one independent loop and error state per source.
 - `app/merge.py` — pure function `build_dashboard(hosts, guests, npm_error, proxmox_error)`, the
   IP-*or*-hostname matching logic (a host's `forward_host` against each guest's IPs, falling back
   to a case-insensitive match against the guest's own `name`), no I/O, no DB. **Never modified for

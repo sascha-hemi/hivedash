@@ -206,6 +206,8 @@
                 <app-service-card [tile]="tile"></app-service-card>
               } @else if (tile.type === 'infrastructure') {
                 <app-infra-card [tile]="tile"></app-infra-card>
+              } @else if (tile.type === 'docker_host') {
+                <app-docker-card [tile]="tile"></app-docker-card>
               } @else {
                 <app-custom-card [tile]="tile"></app-custom-card>
               }

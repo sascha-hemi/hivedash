@@ -60,6 +60,43 @@ class FakeHandler(BaseHTTPRequestHandler):
                     },
                 ]
             )
+        # --- Portainer: one Docker endpoint running on the LXC "karakeep-lxc" (10.0.0.5) ---
+        elif self.path == "/api/endpoints":
+            self._json([{"Id": 1, "Name": "karakeep-docker", "Type": 1, "URL": "tcp://10.0.0.5:9001", "PublicURL": ""}])
+        elif self.path.startswith("/api/endpoints/1/docker/containers/json"):
+            self._json(
+                [
+                    {"Names": ["/karakeep-web"], "Image": "ghcr.io/karakeep-app/karakeep:release", "State": "running",
+                     "Status": "Up 3 days", "Ports": [{"PrivatePort": 3000, "PublicPort": 3000, "Type": "tcp"}],
+                     "NetworkSettings": {"Networks": {"karakeep": {"IPAddress": "172.20.0.2"}}}},
+                    {"Names": ["/karakeep-meilisearch"], "Image": "getmeili/meilisearch:v1.13", "State": "running",
+                     "Status": "Up 3 days", "Ports": [], "NetworkSettings": {"Networks": {"karakeep": {"IPAddress": "172.20.0.3"}}}},
+                    {"Names": ["/karakeep-chrome"], "Image": "gcr.io/zenika-hub/alpine-chrome:124", "State": "exited",
+                     "Status": "Exited (1) 2 hours ago", "Ports": [], "NetworkSettings": {"Networks": {}}},
+                ]
+            )
+        # --- Arcane 3.x: the local environment (a host that is no Proxmox guest) plus a remote
+        # agent running on the VM "authentik-vm" ---
+        elif self.path.startswith("/api/agents?"):
+            self._json({"success": True, "data": [
+                {"id": "0", "name": "Local Docker", "apiUrl": "", "status": "online", "enabled": True},
+                {"id": "7", "name": "authentik-docker", "apiUrl": "http://authentik-vm:3553", "status": "online", "enabled": True},
+            ]})
+        elif self.path.startswith("/api/agents/0/containers"):
+            self._json({"success": True, "data": [
+                {"id": "a1", "names": ["arcane-demo"], "image": "nginx:alpine", "state": "running", "status": "Up 5 hours",
+                 "ports": [{"privatePort": 80, "publicPort": 8088, "type": "tcp"}], "networkSettings": {"networks": {}}},
+            ]})
+        elif self.path.startswith("/api/agents/7/containers"):
+            self._json({"success": True, "data": [
+                {"id": "b1", "names": ["authentik_server"], "image": "ghcr.io/goauthentik/server:2025.10", "state": "running",
+                 "status": "Up 2 days", "ports": [{"privatePort": 9000, "publicPort": 9000, "type": "tcp"}],
+                 "networkSettings": {"networks": {"auth": {"ipAddress": "172.21.0.4"}}}},
+                {"id": "b2", "names": ["authentik_worker"], "image": "ghcr.io/goauthentik/server:2025.10", "state": "running",
+                 "status": "Up 2 days", "ports": [], "networkSettings": {"networks": {"auth": {"ipAddress": "172.21.0.5"}}}},
+                {"id": "b3", "names": ["authentik_postgres"], "image": "postgres:16-alpine", "state": "running",
+                 "status": "Up 2 days", "ports": [], "networkSettings": {"networks": {"auth": {"ipAddress": "172.21.0.6"}}}},
+            ]})
         elif self.path == "/api2/json/nodes":
             self._json({"data": [{"node": "pve"}]})
         elif self.path == "/api2/json/nodes/pve/qemu":

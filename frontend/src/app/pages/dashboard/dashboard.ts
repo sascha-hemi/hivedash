@@ -31,6 +31,7 @@ import { DashboardResponse, DashboardSection, Tile, TileSize } from '../../core/
 import { ToastService } from '../../core/toast.service';
 import { SearchBar } from '../../search/search-bar';
 import { CustomCard } from './custom-card';
+import { DockerCard } from './docker-card';
 import { InfraCard } from './infra-card';
 import { ServiceCard } from './service-card';
 
@@ -93,6 +94,8 @@ function summarize(sections: DashboardSection[]): Summary | null {
       if (tile.online) servicesOnline++;
       else offline.push(tile.name);
       cells.push({ name: tile.name, state: tile.online ? 'ok' : 'bad' });
+    } else if (tile.type === 'docker_host') {
+      continue; // its containers are listed on the tile; it has no state of its own
     } else if (tile.type === 'infrastructure') {
       guests.push(tile);
       cells.push({ name: tile.name, state: tile.status === 'running' ? 'ok' : 'idle' });
@@ -133,8 +136,12 @@ function tileMatches(tile: Tile, query: string): boolean {
   const haystack: Array<string | number | null | undefined> = [tile.name];
   if (tile.type === 'service') {
     haystack.push(...tile.domain_names, tile.forward_host, tile.vm?.name, tile.vm?.node, tile.vm?.vmid);
+    haystack.push(tile.container?.name, ...(tile.containers ?? []).map((c) => c.name));
   } else if (tile.type === 'infrastructure') {
     haystack.push(tile.node, tile.vmid, ...(tile.ip_addresses ?? []));
+    haystack.push(...(tile.containers ?? []).map((c) => c.name));
+  } else if (tile.type === 'docker_host') {
+    haystack.push(tile.host, ...tile.containers.map((c) => c.name));
   } else {
     haystack.push(tile.href);
   }
@@ -147,6 +154,7 @@ function tileMatches(tile: Tile, query: string): boolean {
     ServiceCard,
     InfraCard,
     CustomCard,
+    DockerCard,
     FormsModule,
     CdkDropList,
     CdkDropListGroup,
@@ -190,7 +198,9 @@ export class DashboardPage implements OnInit, OnDestroy {
   readonly sections = computed<DashboardSection[]>(() => {
     const all = this.data()?.sections ?? [];
     const query = this.filter().trim().toLowerCase();
-    if (!query || this.editMode()) return all;
+    // sections that aren't made of dashboard items can't be rearranged - out of the way while editing
+    if (this.editMode()) return all.filter((s) => !s.readonly);
+    if (!query) return all;
     return all
       .map((section) => ({ ...section, tiles: section.tiles.filter((t) => tileMatches(t, query)) }))
       .filter((section) => section.tiles.length > 0);
@@ -213,6 +223,8 @@ export class DashboardPage implements OnInit, OnDestroy {
     return [
       { label: 'NPM', message: errors.npm },
       { label: 'Proxmox', message: errors.proxmox },
+      { label: 'Portainer', message: errors.portainer },
+      { label: 'Arcane', message: errors.arcane },
     ].filter((s): s is { label: string; message: string } => isRealSourceError(s.message));
   });
 
@@ -353,7 +365,7 @@ export class DashboardPage implements OnInit, OnDestroy {
    * "Infrastruktur" (see app.dashboard_view - never localized server-side); a custom category's
    * name is arbitrary admin-authored text and is shown exactly as entered, untranslated. */
   sectionLabel(section: DashboardSection): string {
-    if (section.id !== null) return section.name;
+    if (section.id !== null || section.readonly) return section.name;
     const key = section.name === 'Infrastruktur' ? 'dashboard.infrastructure' : 'dashboard.services';
     return this.translate.instant(key);
   }

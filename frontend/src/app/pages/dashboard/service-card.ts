@@ -4,10 +4,11 @@ import { TranslatePipe } from '@ngx-translate/core';
 
 import { formatMemPair, initials, kindLabel, percent, statusDotTitleKey } from '../../core/format';
 import { ServiceTile } from '../../core/models';
+import { ContainerList } from './container-list';
 
 @Component({
   selector: 'app-service-card',
-  imports: [NgTemplateOutlet, TranslatePipe],
+  imports: [NgTemplateOutlet, TranslatePipe, ContainerList],
   templateUrl: './service-card.html',
 })
 export class ServiceCard {
