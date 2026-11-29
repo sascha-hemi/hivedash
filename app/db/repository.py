@@ -7,11 +7,13 @@ upsert_guests() are the only place that knows how to turn a fresh poll result in
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Collection, Hashable
 from dataclasses import dataclass
 from typing import Literal
 
 import httpx
-from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +21,17 @@ from app.clients import dashboard_icons
 from app.clients.npm import ProxyHost as ProxyHostDC
 from app.clients.proxmox import Guest as GuestDC
 from app.config import settings
-from app.db.models import Category, CustomService, Dashboard, DashboardItem, Guest, Logo, ProxyHost
+from app.db.models import (
+    Category,
+    CustomService,
+    Dashboard,
+    DashboardItem,
+    Guest,
+    Logo,
+    ProxyHost,
+    Session,
+    User,
+)
 from app.db.timeutil import utcnow as _utcnow
 from app.logo_matching import LogoCandidate, match_logo
 
@@ -39,44 +51,83 @@ def _domain_match_candidates(domain_names: list[str]) -> list[str]:
     return [d.split(".")[0] for d in domain_names if d]
 
 
-async def _match_or_fetch_logo(
-    session: AsyncSession, candidates: list[str], logos: list[LogoCandidate]
-) -> int | None:
-    """Local Logo library first (respects admin curation/overrides); only falls back to the
-    dashboard-icons catalog for a service that still has no match. Best-effort: a catalog miss or
-    a network failure here never breaks the poll, it just leaves logo_id unset for another
-    self-healing attempt next cycle (see the COALESCE comment in upsert_proxy_hosts())."""
-    matched = match_logo(candidates, logos)
-    if matched is not None:
-        return matched
+# How long a "the catalog has nothing for this name" answer is trusted before asking again. Without
+# this, every still-logo-less service would re-scan the whole catalog on every single poll (every
+# few seconds for Proxmox guests).
+_CATALOG_MISS_RETRY_SECONDS = 6 * 3600
+_CATALOG_FETCH_RETRY_SECONDS = 600
+_catalog_retry_at: dict[tuple[str, ...], float] = {}
 
-    if not settings.logo_catalog_auto_import:
-        return None
 
-    try:
-        slug = await dashboard_icons.find_best_slug(candidates)
+async def _resolve_logo_ids(
+    session: AsyncSession, wanted: dict[Hashable, list[str]]
+) -> dict[Hashable, int | None]:
+    """Pick a logo for each service in `wanted` (key -> match candidates).
+
+    Local Logo library first (respects admin curation); only a service with no local match falls
+    back to the dashboard-icons catalog. Best-effort: a catalog miss or a network failure never
+    breaks the poll, it just leaves that service's logo unset for a later attempt.
+
+    Must run BEFORE the caller's first write: every network request happens up here, while the
+    session has only read so far. Awaiting the network with a SQLite write transaction open would
+    block every other writer (a login, an admin save) for as long as the request takes."""
+    logos = await _load_logo_candidates(session)
+    result: dict[Hashable, int | None] = {}
+    wanted_slug: dict[Hashable, str] = {}
+    now = time.monotonic()
+
+    catalog_reachable = settings.logo_catalog_auto_import
+    for key, candidates in wanted.items():
+        result[key] = match_logo(candidates, logos)
+        if result[key] is not None or not catalog_reachable:
+            continue
+        cache_key = tuple(sorted(c.lower() for c in candidates if c))
+        if not cache_key or _catalog_retry_at.get(cache_key, 0.0) > now:
+            continue
+        try:
+            slug = await dashboard_icons.find_best_slug(candidates)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("dashboard-icons catalog unavailable: %s", exc)
+            catalog_reachable = False  # don't retry once per remaining service in this poll
+            continue
         if slug is None:
-            return None
+            _catalog_retry_at[cache_key] = now + _CATALOG_MISS_RETRY_SECONDS
+        else:
+            wanted_slug[key] = slug
 
-        existing_id = (
-            await session.execute(select(Logo.id).where(Logo.name == slug))
-        ).scalar_one_or_none()
-        if existing_id is not None:
-            logos.append(LogoCandidate(id=existing_id, keywords=[slug]))
-            return existing_id
+    if not wanted_slug:
+        return result
 
-        data, content_type, aliases = await dashboard_icons.fetch_icon(slug)
-    except (httpx.HTTPError, ValueError) as exc:
-        logger.debug("dashboard-icons lookup failed for %s: %s", candidates, exc)
-        return None
+    slugs = set(wanted_slug.values())
+    slug_to_id: dict[str, int] = {}
+    for name, logo_id in (
+        await session.execute(select(Logo.name, Logo.id).where(Logo.name.in_(slugs)).order_by(Logo.id.desc()))
+    ).all():
+        slug_to_id[name] = logo_id  # ordered by id descending, so the lowest id is what remains
 
-    keywords = sorted({slug.lower(), *(a.lower() for a in aliases)})
-    logo = Logo(name=slug, keywords=keywords, content_type=content_type, data=data)
-    session.add(logo)
-    await session.flush()
-    logos.append(LogoCandidate(id=logo.id, keywords=keywords))
-    logger.info("Auto-imported logo %r from dashboard-icons for %s", slug, candidates)
-    return logo.id
+    fetched: dict[str, tuple[bytes, str, list[str]]] = {}
+    for slug in sorted(slugs - slug_to_id.keys()):
+        try:
+            fetched[slug] = await dashboard_icons.fetch_icon(slug)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("dashboard-icons download failed for %s: %s", slug, exc)
+
+    # --- first write of this transaction: everything below is DB-only ---
+    for slug, (data, content_type, aliases) in fetched.items():
+        keywords = sorted({slug.lower(), *(a.lower() for a in aliases)})
+        logo = Logo(name=slug, keywords=keywords, content_type=content_type, data=data)
+        session.add(logo)
+        await session.flush()
+        slug_to_id[slug] = logo.id
+        logger.info("Auto-imported logo %r from dashboard-icons", slug)
+
+    for key, slug in wanted_slug.items():
+        if slug in slug_to_id:
+            result[key] = slug_to_id[slug]
+        else:
+            cache_key = tuple(sorted(c.lower() for c in wanted[key] if c))
+            _catalog_retry_at[cache_key] = now + _CATALOG_FETCH_RETRY_SECONDS
+    return result
 
 
 # --- poll result persistence -------------------------------------------------------------
@@ -89,10 +140,24 @@ async def upsert_proxy_hosts(session: AsyncSession, hosts: list[ProxyHostDC]) ->
     existing rows (and thus the dashboard) are left untouched.
     """
     now = _utcnow()
-    logos = await _load_logo_candidates(session)
-    locked_by_npm_id = dict(
-        (await session.execute(select(ProxyHost.npm_host_id, ProxyHost.logo_locked))).all()
+    existing = {
+        row.npm_host_id: row
+        for row in (
+            await session.execute(select(ProxyHost.id, ProxyHost.npm_host_id, ProxyHost.logo_locked))
+        ).all()
+    }
+    # once the admin has explicitly touched logo_id (to a specific logo, or deliberately to
+    # "kein Logo") it's locked - skip auto-matching entirely rather than risk silently
+    # re-assigning a logo the admin just removed (see Guest/ProxyHost.logo_locked docstring).
+    logo_ids = await _resolve_logo_ids(
+        session,
+        {
+            h.id: _domain_match_candidates(h.domain_names)
+            for h in hosts
+            if not (h.id in existing and existing[h.id].logo_locked)
+        },
     )
+
     for h in hosts:
         values = dict(
             npm_host_id=h.id,
@@ -104,25 +169,16 @@ async def upsert_proxy_hosts(session: AsyncSession, hosts: list[ProxyHostDC]) ->
             online=h.online,
             ssl=h.ssl,
         )
-        # once the admin has explicitly touched logo_id (to a specific logo, or deliberately to
-        # "kein Logo") it's locked - skip auto-matching entirely rather than risk silently
-        # re-assigning a logo the admin just removed (see Guest/ProxyHost.logo_locked docstring).
-        if locked_by_npm_id.get(h.id, False):
-            matched_logo_id = None
-        else:
-            matched_logo_id = await _match_or_fetch_logo(
-                session, _domain_match_candidates(h.domain_names), logos
-            )
         stmt = sqlite_insert(ProxyHost).values(
-            **values, logo_id=matched_logo_id, first_seen_at=now, last_seen_at=now
+            **values, logo_id=logo_ids.get(h.id), first_seen_at=now, last_seen_at=now
         )
         # logo_id is "sticky but self-healing" while unlocked: a manual assignment or a previous
         # auto-match is never overwritten (COALESCE keeps the existing value when non-null), but a
         # still-NULL logo_id gets re-evaluated every poll, so a logo uploaded after discovery still
         # gets picked up - unlike first_seen_at (frozen forever by simply never appearing in set_
         # at all), this column must stay writable while null, hence the COALESCE instead of
-        # omission. Once locked, matched_logo_id is always None here, so COALESCE just preserves
-        # whatever's already there (including a deliberately-NULL "kein Logo").
+        # omission. Once locked, the offered logo_id is always None here, so COALESCE just
+        # preserves whatever's already there (including a deliberately-NULL "kein Logo").
         stmt = stmt.on_conflict_do_update(
             index_elements=[ProxyHost.npm_host_id],
             set_={
@@ -133,26 +189,86 @@ async def upsert_proxy_hosts(session: AsyncSession, hosts: list[ProxyHostDC]) ->
         )
         await session.execute(stmt)
 
-    seen_ids = [h.id for h in hosts]
-    if seen_ids:
-        await session.execute(delete(ProxyHost).where(ProxyHost.npm_host_id.not_in(seen_ids)))
-    else:
-        await session.execute(delete(ProxyHost))
+    seen_ids = {h.id for h in hosts}
+    gone_row_ids = [row.id for npm_id, row in existing.items() if npm_id not in seen_ids]
+    if gone_row_ids:
+        # SQLite doesn't enforce the FK's ondelete=CASCADE here (see app.db.models) - and it
+        # happily re-uses a deleted row's id for the next insert, so a dashboard item left
+        # pointing at a pruned host would silently attach itself (hidden flag, category and all)
+        # to whatever unrelated host is discovered next.
+        await session.execute(delete(DashboardItem).where(DashboardItem.proxy_host_id.in_(gone_row_ids)))
+        await session.execute(delete(ProxyHost).where(ProxyHost.id.in_(gone_row_ids)))
     await session.commit()
 
 
-async def upsert_guests(session: AsyncSession, guests: list[GuestDC]) -> None:
+async def upsert_guests(
+    session: AsyncSession,
+    guests: list[GuestDC],
+    incomplete_nodes: Collection[str] = (),
+) -> None:
     """Upsert this poll's guests by (node, vmid), then prune rows no longer present.
 
     Only call this when the Proxmox poll succeeded - see upsert_proxy_hosts() docstring.
+
+    `incomplete_nodes` are nodes whose guest list could not be read this poll (offline, or the
+    request failed - see app.clients.proxmox.GuestListing). Their guests are simply absent from
+    `guests`, which must not be mistaken for "deleted": pruning them would also throw away their
+    name/link/logo and every dashboard's curation, for what is usually a short node outage.
     """
     now = _utcnow()
-    logos = await _load_logo_candidates(session)
-    locked_by_key = {
-        (row["node"], row["vmid"]): row["logo_locked"]
-        for row in (await session.execute(select(Guest.node, Guest.vmid, Guest.logo_locked))).mappings()
+    existing = {
+        (row.node, row.vmid): row
+        for row in (
+            await session.execute(
+                select(Guest.id, Guest.node, Guest.vmid, Guest.logo_locked, Guest.ip_addresses)
+            )
+        ).all()
     }
+    polled_keys = {(g.node, g.vmid) for g in guests}
+
+    # A vmid is unique across the whole cluster, so a guest that shows up under a new node while
+    # its old (node, vmid) row is no longer reported has been migrated, not replaced. Re-key the
+    # existing row instead of letting it be pruned and re-created - that would lose its identity
+    # overrides and dashboard curation on every migration.
+    keys_by_vmid: dict[int, list[tuple[str, int]]] = {}
+    for key in existing:
+        keys_by_vmid.setdefault(key[1], []).append(key)
+    migrated: dict[tuple[str, int], tuple[str, int]] = {}  # new key -> old key
     for g in guests:
+        key = (g.node, g.vmid)
+        if key in existing:
+            continue
+        candidates = [k for k in keys_by_vmid.get(g.vmid, []) if k not in polled_keys]
+        if len(candidates) == 1:
+            migrated[key] = candidates[0]
+    for new_key, old_key in migrated.items():
+        existing[new_key] = existing.pop(old_key)
+
+    logo_ids = await _resolve_logo_ids(
+        session,
+        {
+            (g.node, g.vmid): [g.name]
+            for g in guests
+            if not ((g.node, g.vmid) in existing and existing[(g.node, g.vmid)].logo_locked)
+        },
+    )
+
+    for new_key, old_key in migrated.items():
+        await session.execute(
+            update(Guest).where(Guest.id == existing[new_key].id).values(node=new_key[0])
+        )
+
+    # IPs can only be looked up while a guest is running. Keeping the last known ones for a
+    # stopped guest keeps it matched to its proxy host (one tile showing "stopped") instead of
+    # the tile falling apart into an unmatched service plus a separate guest - unless another
+    # guest reports that address live right now (DHCP handed it on).
+    live_ips = {ip for g in guests for ip in g.ip_addresses}
+
+    for g in guests:
+        key = (g.node, g.vmid)
+        ip_addresses = g.ip_addresses
+        if not ip_addresses and key in existing:
+            ip_addresses = [ip for ip in existing[key].ip_addresses or [] if ip not in live_ips]
         values = dict(
             node=g.node,
             vmid=g.vmid,
@@ -162,14 +278,10 @@ async def upsert_guests(session: AsyncSession, guests: list[GuestDC]) -> None:
             cpu=g.cpu,
             mem=g.mem,
             maxmem=g.maxmem,
-            ip_addresses=g.ip_addresses,
+            ip_addresses=ip_addresses,
         )
-        if locked_by_key.get((g.node, g.vmid), False):
-            matched_logo_id = None
-        else:
-            matched_logo_id = await _match_or_fetch_logo(session, [g.name], logos)
         stmt = sqlite_insert(Guest).values(
-            **values, logo_id=matched_logo_id, first_seen_at=now, last_seen_at=now
+            **values, logo_id=logo_ids.get(key), first_seen_at=now, last_seen_at=now
         )
         # see the matching comment in upsert_proxy_hosts() - same "sticky but self-healing while
         # unlocked" rule.
@@ -183,13 +295,36 @@ async def upsert_guests(session: AsyncSession, guests: list[GuestDC]) -> None:
         )
         await session.execute(stmt)
 
-    seen_keys = [(g.node, g.vmid) for g in guests]
-    if seen_keys:
-        await session.execute(
-            delete(Guest).where(tuple_(Guest.node, Guest.vmid).not_in(seen_keys))
+    keep_nodes = set(incomplete_nodes)
+    gone_row_ids = [
+        row.id
+        for key, row in existing.items()
+        if key not in polled_keys and key[0] not in keep_nodes
+    ]
+    if gone_row_ids:
+        # see the matching comment in upsert_proxy_hosts() on why items are deleted explicitly
+        await session.execute(delete(DashboardItem).where(DashboardItem.guest_id.in_(gone_row_ids)))
+        await session.execute(delete(Guest).where(Guest.id.in_(gone_row_ids)))
+    await session.commit()
+
+
+async def delete_orphaned_rows(session: AsyncSession) -> None:
+    """One-off housekeeping at startup for references SQLite never cleaned up itself (no FK
+    enforcement, see app.db.models): dashboard items whose service is gone - left behind by
+    versions that pruned a host/guest without its items - and sessions of deleted users."""
+    await session.execute(
+        delete(DashboardItem).where(
+            or_(
+                DashboardItem.proxy_host_id.is_not(None) & DashboardItem.proxy_host_id.not_in(select(ProxyHost.id)),
+                DashboardItem.guest_id.is_not(None) & DashboardItem.guest_id.not_in(select(Guest.id)),
+                DashboardItem.custom_service_id.is_not(None)
+                & DashboardItem.custom_service_id.not_in(select(CustomService.id)),
+                DashboardItem.dashboard_id.not_in(select(Dashboard.id)),
+            )
         )
-    else:
-        await session.execute(delete(Guest))
+    )
+    await session.execute(delete(Session).where(Session.user_id.not_in(select(User.id))))
+    await session.execute(delete(Session).where(Session.expires_at < _utcnow()))
     await session.commit()
 
 
@@ -250,47 +385,36 @@ async def ensure_default_dashboard_items(session: AsyncSession) -> None:
     """
     dash = await ensure_default_dashboard(session)
 
-    existing_host_ids = set(
-        (
+    targets = (
+        (DashboardItem.proxy_host_id, ProxyHost.id, "proxy_host_id"),
+        (DashboardItem.guest_id, Guest.id, "guest_id"),
+        (DashboardItem.custom_service_id, CustomService.id, "custom_service_id"),
+    )
+    missing: list[dict] = []
+    for item_column, service_id_column, field_name in targets:
+        attached = select(item_column).where(
+            DashboardItem.dashboard_id == dash.id, item_column.is_not(None)
+        )
+        new_ids = (
             await session.execute(
-                select(DashboardItem.proxy_host_id).where(
-                    DashboardItem.dashboard_id == dash.id,
-                    DashboardItem.proxy_host_id.is_not(None),
-                )
+                select(service_id_column).where(service_id_column.not_in(attached)).order_by(service_id_column)
             )
         ).scalars()
-    )
-    all_host_ids = set((await session.execute(select(ProxyHost.id))).scalars())
-    for host_id in all_host_ids - existing_host_ids:
-        session.add(DashboardItem(dashboard_id=dash.id, proxy_host_id=host_id))
+        missing += [{field_name: service_id} for service_id in new_ids]
+    if not missing:
+        return  # the common case on every poll - nothing new, so no write at all
 
-    existing_guest_ids = set(
-        (
-            await session.execute(
-                select(DashboardItem.guest_id).where(
-                    DashboardItem.dashboard_id == dash.id, DashboardItem.guest_id.is_not(None)
-                )
+    # append after everything already there, so a newly discovered service never jumps into the
+    # middle of an order the admin arranged by hand
+    next_sort_order = (
+        await session.execute(
+            select(func.coalesce(func.max(DashboardItem.sort_order), -1)).where(
+                DashboardItem.dashboard_id == dash.id
             )
-        ).scalars()
-    )
-    all_guest_ids = set((await session.execute(select(Guest.id))).scalars())
-    for guest_id in all_guest_ids - existing_guest_ids:
-        session.add(DashboardItem(dashboard_id=dash.id, guest_id=guest_id))
-
-    existing_custom_ids = set(
-        (
-            await session.execute(
-                select(DashboardItem.custom_service_id).where(
-                    DashboardItem.dashboard_id == dash.id,
-                    DashboardItem.custom_service_id.is_not(None),
-                )
-            )
-        ).scalars()
-    )
-    all_custom_ids = set((await session.execute(select(CustomService.id))).scalars())
-    for custom_service_id in all_custom_ids - existing_custom_ids:
-        session.add(DashboardItem(dashboard_id=dash.id, custom_service_id=custom_service_id))
-
+        )
+    ).scalar_one() + 1
+    for offset, target in enumerate(missing):
+        session.add(DashboardItem(dashboard_id=dash.id, sort_order=next_sort_order + offset, **target))
     await session.commit()
 
 

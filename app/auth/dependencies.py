@@ -14,6 +14,9 @@ from app.db.models import User
 from app.db.timeutil import utcnow
 
 
+_LAST_SEEN_RESOLUTION = timedelta(minutes=1)
+
+
 async def _resolve_session(
     token: str | None, session: AsyncSession
 ) -> tuple[User, SessionModel] | None:
@@ -36,8 +39,12 @@ async def _resolve_session(
     lifetime = timedelta(days=settings.session_lifetime_days)
     if db_session.expires_at - now < lifetime / 2:
         db_session.expires_at = now + lifetime
-    db_session.last_seen_at = now
-    await session.commit()
+    # Not on every request: that would turn each API call - including every read - into a DB
+    # write. Minute resolution is plenty for a "last seen" timestamp.
+    if now - db_session.last_seen_at > _LAST_SEEN_RESOLUTION:
+        db_session.last_seen_at = now
+    if session.dirty:
+        await session.commit()
     return user, db_session
 
 

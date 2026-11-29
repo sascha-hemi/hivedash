@@ -19,6 +19,7 @@ from app.db.models import (
     Guest,
     Logo,
     ProxyHost,
+    Session,
     User,
 )
 from app.merge import build_dashboard
@@ -61,7 +62,7 @@ async def update_user(
     *,
     email: str | None = None,
     password: str | None = None,
-    display_name: str | None = None,
+    display_name=_UNSET,
     role: str | None = None,
     dashboard_id=_UNSET,
     is_active: bool | None = None,
@@ -73,7 +74,7 @@ async def update_user(
         user.email = email
     if password is not None:
         user.password_hash = hash_password(password)
-    if display_name is not None:
+    if display_name is not _UNSET:
         user.display_name = display_name
     if role is not None:
         user.role = role
@@ -97,7 +98,21 @@ async def delete_user(session: AsyncSession, user_id: int) -> None:
     user = await session.get(User, user_id)
     if user is None:
         return
+    # Must go explicitly (SQLite doesn't enforce the FK's ondelete=CASCADE here, see delete_logo):
+    # a login left behind would not just be clutter - SQLite re-uses a deleted row's id, so the
+    # deleted person's still-valid cookie would sign them in as whichever account is created next.
+    await session.execute(delete(Session).where(Session.user_id == user_id))
     await session.delete(user)
+    await session.commit()
+
+
+async def delete_user_sessions(
+    session: AsyncSession, user_id: int, *, keep_token_hash: str | None = None
+) -> None:
+    stmt = delete(Session).where(Session.user_id == user_id)
+    if keep_token_hash is not None:
+        stmt = stmt.where(Session.token_hash != keep_token_hash)
+    await session.execute(stmt)
     await session.commit()
 
 
@@ -252,12 +267,13 @@ async def update_dashboard_item(
     session: AsyncSession,
     item_id: int,
     *,
+    dashboard_id: int | None = None,
     visible: bool | None = None,
     sort_order: int | None = None,
     category_id=_UNSET,
 ) -> DashboardItem:
     item = await session.get(DashboardItem, item_id)
-    if item is None:
+    if item is None or (dashboard_id is not None and item.dashboard_id != dashboard_id):
         raise ValueError(f"no such dashboard item: {item_id}")
     if visible is not None:
         item.visible = visible
@@ -348,6 +364,12 @@ async def list_logos(session: AsyncSession) -> list[Logo]:
 
 async def get_logo(session: AsyncSession, logo_id: int) -> Logo | None:
     return await session.get(Logo, logo_id)
+
+
+async def get_logo_by_name(session: AsyncSession, name: str) -> Logo | None:
+    return (
+        await session.execute(select(Logo).where(Logo.name == name).order_by(Logo.id))
+    ).scalars().first()
 
 
 async def create_logo(

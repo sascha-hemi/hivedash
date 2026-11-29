@@ -1,6 +1,7 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { TranslatePipe, TranslateService } from '@ngx-translate/core';
 
 import { AuthService } from '../../core/auth.service';
@@ -16,6 +17,7 @@ import { LanguageSwitcher } from '../../i18n/language-switcher';
 export class LoginPage implements OnInit {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
   private readonly translate = inject(TranslateService);
   private readonly toast = inject(ToastService);
 
@@ -25,6 +27,11 @@ export class LoginPage implements OnInit {
   readonly oidcEnabled = signal(false);
 
   async ngOnInit(): Promise<void> {
+    // set by the backend when an SSO round-trip ends badly (see /api/auth/oidc/callback)
+    const error = this.route.snapshot.queryParamMap.get('error');
+    if (error === 'sso') this.toast.show(this.translate.instant('login.ssoFailed'));
+    if (error === 'inactive') this.toast.show(this.translate.instant('login.accountInactive'));
+
     this.oidcEnabled.set(await this.auth.oidcEnabled().catch(() => false));
   }
 
@@ -33,8 +40,15 @@ export class LoginPage implements OnInit {
     try {
       await this.auth.login(this.email, this.password);
       await this.router.navigateByUrl('/');
-    } catch {
-      this.toast.show(this.translate.instant('login.invalidCredentials'));
+    } catch (err) {
+      // "wrong password" is only one way a login can fail - saying so when the server is down
+      // or the account is temporarily throttled sends people off resetting a correct password
+      const status = err instanceof HttpErrorResponse ? err.status : 0;
+      const key =
+        status === 401 ? 'login.invalidCredentials'
+        : status === 429 ? 'login.tooManyAttempts'
+        : 'login.serverUnreachable';
+      this.toast.show(this.translate.instant(key));
     } finally {
       this.submitting.set(false);
     }

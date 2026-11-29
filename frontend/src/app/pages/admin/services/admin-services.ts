@@ -138,7 +138,7 @@ export class AdminServicesPage implements OnInit {
   }
 
   private extractError(err: unknown, fallback: string): string {
-    const detail = (err as { error?: { detail?: string } })?.error?.detail;
-    return detail ?? fallback;
+    const detail = (err as { error?: { detail?: unknown } })?.error?.detail;
+    return typeof detail === 'string' ? detail : fallback;
   }
 }

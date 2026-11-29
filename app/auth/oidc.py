@@ -53,8 +53,11 @@ async def provision_user_from_oidc_claims(
     user_count = (await session.execute(select(func.count()).select_from(User))).scalar_one()
     is_first_user = user_count == 0
 
-    result = await session.execute(select(User).where(User.email == email))
-    user = result.scalar_one_or_none()
+    email = email.strip().lower()
+    result = await session.execute(
+        select(User).where(func.lower(User.email) == email).order_by(User.id)
+    )
+    user = result.scalars().first()
     if user is None:
         user = User(email=email, display_name=display_name, role="admin" if is_first_user else "user")
         session.add(user)

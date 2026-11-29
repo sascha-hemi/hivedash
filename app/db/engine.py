@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
@@ -29,6 +30,19 @@ def get_engine():
     global _engine
     if _engine is None:
         _engine = create_async_engine(_database_url())
+
+        @event.listens_for(_engine.sync_engine, "connect")
+        def _configure_sqlite(dbapi_connection, _record) -> None:
+            # The Proxmox poll writes every few seconds while requests write too (sessions, admin
+            # saves). WAL lets readers carry on during a write, and busy_timeout makes a second
+            # writer wait briefly instead of failing straight away with "database is locked".
+            # foreign_keys deliberately stays off - see app.db.models on what relies on that.
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.close()
+
     return _engine
 
 

@@ -134,14 +134,14 @@ async def main():
         }
 
         # mutating admin route without the CSRF header -> rejected
-        resp = await client.post("/api/admin/users", json={"email": "x@test.local", "password": "pw"})
+        resp = await client.post("/api/admin/users", json={"email": "x@test.local", "password": "pw-long-enough"})
         assert resp.status_code == 403, resp.text
 
         # ... with the header (read back from the cookie jar, like the Angular interceptor would) -> works
         csrf = client.cookies["csrf_token"]
         resp = await client.post(
             "/api/admin/users",
-            json={"email": "new@test.local", "password": "pw", "role": "user"},
+            json={"email": "new@test.local", "password": "pw-long-enough", "role": "user"},
             headers={"X-CSRF-Token": csrf},
         )
         assert resp.status_code == 201, resp.text

@@ -26,16 +26,23 @@ class Settings:
     # Split so Proxmox (CPU/RAM/status - the stats that actually change second to second) can be
     # polled much more often than NPM (proxy host list/online-flag - rarely changes, and hitting
     # NPM's login+list endpoints every few seconds would be pointless load for no benefit).
-    npm_poll_interval_seconds: int = int(os.environ.get("NPM_POLL_INTERVAL_SECONDS", "60"))
-    proxmox_poll_interval_seconds: int = int(os.environ.get("PROXMOX_POLL_INTERVAL_SECONDS", "5"))
+    # Clamped to at least 1s - a 0 or negative value would turn the poll loop into a busy loop.
+    npm_poll_interval_seconds: int = max(1, int(os.environ.get("NPM_POLL_INTERVAL_SECONDS", "60")))
+    proxmox_poll_interval_seconds: int = max(1, int(os.environ.get("PROXMOX_POLL_INTERVAL_SECONDS", "5")))
     request_timeout_seconds: float = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "10"))
 
     # Database
     database_path: str = os.environ.get("DATABASE_PATH", "data/dashboard.db")
 
     # Auth / sessions
-    cookie_secret: str = os.environ.get("COOKIE_SECRET", "")
-    cookie_secure: bool = _bool("COOKIE_SECURE", True)
+    # "change-me" is .env.example's placeholder - a secret everyone can read in the repo is no
+    # secret, so it counts as unset (app.main then generates a random one per process start).
+    cookie_secret: str = os.environ.get("COOKIE_SECRET", "").replace("change-me", "")
+    # "auto" (default): mark the login cookies Secure exactly when the request arrived over HTTPS
+    # (see cookie_secure_for()). A fixed "true" makes login silently impossible over plain
+    # http://host:port - the browser just drops the cookie - which is the most common first-run
+    # trap for a homelab install; "true"/"false" still force it either way.
+    cookie_secure_mode: str = os.environ.get("COOKIE_SECURE", "auto").strip().lower()
     session_lifetime_days: int = int(os.environ.get("SESSION_LIFETIME_DAYS", "30"))
     public_base_url: str = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
     bootstrap_admin_email: str = os.environ.get("BOOTSTRAP_ADMIN_EMAIL", "")
@@ -59,6 +66,13 @@ class Settings:
     # Baked in at Docker build time (see Dockerfile's HIVEDASH_VERSION build-arg) - "dev" for a
     # local run with no build-arg given (e.g. `uvicorn app.main:app --reload`).
     version: str = os.environ.get("HIVEDASH_VERSION", "dev")
+
+    def cookie_secure_for(self, request_scheme: str) -> bool:
+        if self.cookie_secure_mode in ("1", "true", "yes", "on"):
+            return True
+        if self.cookie_secure_mode in ("0", "false", "no", "off"):
+            return False
+        return request_scheme in ("https", "wss") or self.public_base_url.startswith("https://")
 
     @property
     def npm_enabled(self) -> bool:

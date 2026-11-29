@@ -61,7 +61,12 @@
             <tbody>
               @for (user of users(); track user.id) {
                 <tr>
-                  <td>{{ user.email }}</td>
+                  <td>
+                    {{ user.email }}
+                    @if (user.id === auth.user()?.id) {
+                      <span class="badge bg-blue-lt ms-1">{{ 'admin.users.you' | translate }}</span>
+                    }
+                  </td>
                   <td>{{ user.display_name || '—' }}</td>
                   <td>
                     <select
@@ -96,12 +101,47 @@
                       {{ user.is_active ? ('admin.users.active' | translate) : ('admin.users.locked' | translate) }}
                     </button>
                   </td>
-                  <td class="text-end">
-                    <button type="button" class="btn btn-sm btn-outline-danger" (click)="deleteUser(user)">
+                  <td class="text-end text-nowrap">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-outline-secondary me-1"
+                      (click)="openPasswordRow(user)"
+                      [title]="'admin.users.setPassword' | translate"
+                      [attr.aria-label]="'admin.users.setPassword' | translate"
+                    >
+                      <i class="ti ti-key"></i>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-outline-danger"
+                      (click)="deleteUser(user)"
+                      [disabled]="user.id === auth.user()?.id"
+                    >
                       <i class="ti ti-trash"></i>
                     </button>
                   </td>
                 </tr>
+                @if (passwordFor() === user.id) {
+                  <tr>
+                    <td colspan="6">
+                      <form class="d-flex gap-2 align-items-center" (ngSubmit)="savePassword(user)">
+                        <input
+                          class="form-control"
+                          style="max-width: 320px"
+                          type="password"
+                          name="resetPassword"
+                          autocomplete="new-password"
+                          [(ngModel)]="resetPassword"
+                          [placeholder]="'admin.users.newPasswordPlaceholder' | translate"
+                        />
+                        <button class="btn btn-primary" type="submit">{{ 'admin.users.setPassword' | translate }}</button>
+                        <button class="btn btn-link" type="button" (click)="passwordFor.set(null)">
+                          {{ 'admin.users.cancel' | translate }}
+                        </button>
+                      </form>
+                    </td>
+                  </tr>
+                }
               }
             </tbody>
           </table>

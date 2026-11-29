@@ -54,6 +54,7 @@ python tests/test_admin_services.py    # "Dienste" page: global logo/name/url on
 python tests/test_admin_logos.py       # logo upload/list/delete + dangling-reference cleanup + image serving auth
 python tests/test_clients_live.py      # NpmClient/ProxmoxClient against a local fake HTTP server
 python tests/test_version_check.py     # pure version parsing/comparison logic, no network
+python tests/test_security.py          # login brake, session invalidation, admin API validation, URL normalization
 ```
 
 `tests/fake_backend.py` is not a test — a standalone fake NPM+Proxmox server for manual smoke
@@ -320,6 +321,31 @@ rendered by the Angular dashboard page, which applies a websocket push immediate
 to polling `GET /api/dashboard` if the websocket isn't currently connected.
 
 ### Conventions worth knowing before editing
+
+- **SQLite re-uses a deleted row's id and enforces no foreign keys here.** Anything that deletes
+  a `ProxyHost`/`Guest`/`CustomService`/`User` must delete or null what points at it in the same
+  transaction (dashboard items, sessions) - a leftover reference doesn't just dangle, it silently
+  re-attaches to whichever unrelated row gets that id next. `repository.delete_orphaned_rows()`
+  (startup + hourly) is only a safety net for old data, not a substitute.
+- **Never await the network while a SQLite write transaction is open** - it blocks every other
+  writer for the duration. `repository._resolve_logo_ids()` does all catalog I/O before the
+  upserts' first write for exactly this reason; keep that order.
+- `ProxmoxClient.poll()` returns a `GuestListing` whose `incomplete_nodes` (offline node, failed
+  list request) must be passed on to `upsert_guests()`, which then skips pruning those nodes'
+  guests. `upsert_guests()` also re-keys a migrated guest (same vmid, new node) instead of
+  re-creating it, and keeps a non-running guest's last known IPs so its proxy-host match holds.
+- Links typed by an admin go through `app/urlutil.normalize_url()` (adds `http://` to a bare
+  host, rejects script/data URLs). Emails are stored lowercased and compared case-insensitively.
+- A password change/reset, locking, or deleting a user must end that user's sessions
+  (`admin_repository.delete_user_sessions`); the login route is throttled by
+  `app/auth/rate_limit.FailureLimiter` (in-memory, per address+account and per account).
+- `COOKIE_SECURE` defaults to `auto` (`settings.cookie_secure_for(scheme)`), which relies on
+  uvicorn running with `--proxy-headers` (set in the Dockerfile and both installer scripts).
+- Frontend: the dashboard template renders the `sections` computed, which returns the *same*
+  array objects as `data().sections` unless a filter is active - drag-drop's section lookup
+  depends on that identity, so the filter is cleared and disabled in edit mode. Theme is
+  `core/theme.service.ts` (`data-bs-theme` on `<html>`, mirrored by an inline script in
+  `index.html` to avoid a flash).
 
 - Errors from each source are tracked separately (`errors.npm`, `errors.proxmox`) and surfaced via
   the dashboard's error banner — never let one source's failure hide or crash the other's data,

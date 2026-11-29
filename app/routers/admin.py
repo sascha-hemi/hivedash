@@ -7,20 +7,22 @@ which dashboard.
 """
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_admin, require_csrf
+from app.auth.routes import validate_new_password
 from app.clients import dashboard_icons
 from app.db import admin_repository as admin_repo
 from app.db import repository
 from app.db.engine import get_db_session
-from app.db.models import Category, CustomService, Dashboard, Logo, User
+from app.db.models import Category, CustomService, Dashboard, Guest, Logo, ProxyHost, User
+from app.urlutil import normalize_url
 
 _ALLOWED_LOGO_CONTENT_TYPES = {
     "image/png",
@@ -36,6 +38,32 @@ router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(re
 
 # CSRF is only meaningful (and only applied) to mutating routes - GETs stay admin-only.
 _csrf = Depends(require_csrf)
+
+# A name that's blank (or only spaces) would render as an empty, unclickable row or heading.
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+# Stored lowercased so the unique index also catches "Admin@x" vs "admin@x" (login compares
+# case-insensitively, see app.auth.routes.login).
+Email = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, to_lower=True, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$"
+    ),
+]
+Role = Literal["admin", "user"]
+
+
+def _clean_url(value: str | None) -> str | None:
+    try:
+        return normalize_url(value)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+
+
+async def _require_dashboard(session: AsyncSession, dashboard_id: int) -> Dashboard:
+    dashboard = await admin_repo.get_dashboard(session, dashboard_id)
+    if dashboard is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such dashboard")
+    return dashboard
 
 
 def _user_out(user: User) -> dict:
@@ -84,18 +112,18 @@ async def _guard_last_admin(session: AsyncSession, user_id: int) -> None:
 
 
 class UserCreate(BaseModel):
-    email: str
+    email: Email
     password: str | None = None
     display_name: str | None = None
-    role: str = "user"
+    role: Role = "user"
     dashboard_id: int | None = None
 
 
 class UserUpdate(BaseModel):
-    email: str | None = None
+    email: Email | None = None
     password: str | None = None
     display_name: str | None = None
-    role: str | None = None
+    role: Role | None = None
     dashboard_id: int | None = None
     is_active: bool | None = None
 
@@ -109,12 +137,17 @@ async def list_users(session: AsyncSession = Depends(get_db_session)) -> list[di
 async def create_user(
     payload: UserCreate, session: AsyncSession = Depends(get_db_session)
 ) -> dict:
+    # no password at all is fine (an account that can only sign in via SSO) - a too-short one isn't
+    if payload.password:
+        validate_new_password(payload.password)
+    if payload.dashboard_id is not None:
+        await _require_dashboard(session, payload.dashboard_id)
     try:
         user = await admin_repo.create_user(
             session,
             email=payload.email,
-            password=payload.password,
-            display_name=payload.display_name,
+            password=payload.password or None,
+            display_name=(payload.display_name or "").strip() or None,
             role=payload.role,
             dashboard_id=payload.dashboard_id,
         )
@@ -126,20 +159,52 @@ async def create_user(
 
 @router.patch("/users/{user_id}", dependencies=[_csrf])
 async def update_user(
-    user_id: int, payload: UserUpdate, session: AsyncSession = Depends(get_db_session)
+    user_id: int,
+    payload: UserUpdate,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     fields = payload.model_dump(exclude_unset=True)
-    if fields.get("role") not in (None, "admin") or fields.get("is_active") is False:
+    # null for these means "leave unchanged", same as omitting them - never "set to nothing"
+    for name in ("email", "password", "role", "is_active"):
+        if fields.get(name, ...) is None:
+            del fields[name]
+    if "password" in fields:
+        validate_new_password(fields["password"])
+    if "display_name" in fields:
+        fields["display_name"] = (fields["display_name"] or "").strip() or None
+    if fields.get("dashboard_id") is not None:
+        await _require_dashboard(session, fields["dashboard_id"])
+
+    if fields.get("role") == "user" or fields.get("is_active") is False:
         await _guard_last_admin(session, user_id)
     try:
         user = await admin_repo.update_user(session, user_id, **fields)
     except ValueError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except IntegrityError:
+        await session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "a user with this email already exists")
+
+    if "password" in fields or fields.get("is_active") is False:
+        # A reset password or a locked account has to take effect now, not whenever the user's
+        # existing logins happen to expire (up to SESSION_LIFETIME_DAYS later). An admin
+        # resetting their own password keeps the session they're doing it from.
+        current = getattr(request.state, "session_row", None)
+        await admin_repo.delete_user_sessions(
+            session, user_id, keep_token_hash=current.token_hash if current else None
+        )
     return _user_out(user)
 
 
 @router.delete("/users/{user_id}", dependencies=[_csrf])
-async def delete_user(user_id: int, session: AsyncSession = Depends(get_db_session)) -> dict:
+async def delete_user(
+    user_id: int,
+    admin: User = Depends(require_admin),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    if user_id == admin.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "you cannot delete your own account")
     await _guard_last_admin(session, user_id)
     await admin_repo.delete_user(session, user_id)
     return {"status": "ok"}
@@ -149,12 +214,12 @@ async def delete_user(user_id: int, session: AsyncSession = Depends(get_db_sessi
 
 
 class DashboardCreate(BaseModel):
-    name: str
+    name: Name
     clone_from_id: int | None = None  # defaults to the current default dashboard
 
 
 class DashboardUpdate(BaseModel):
-    name: str | None = None
+    name: Name | None = None
     is_default: bool | None = None
     tile_size: Literal["small", "medium", "large"] | None = None
 
@@ -184,9 +249,9 @@ async def update_dashboard(
 ) -> dict:
     fields = payload.model_dump(exclude_unset=True)
     try:
-        if "name" in fields:
+        if fields.get("name") is not None:
             await admin_repo.rename_dashboard(session, dashboard_id, fields["name"])
-        if "tile_size" in fields:
+        if fields.get("tile_size") is not None:
             await admin_repo.set_dashboard_tile_size(session, dashboard_id, fields["tile_size"])
         if fields.get("is_default"):
             await admin_repo.set_default_dashboard(session, dashboard_id)
@@ -241,7 +306,9 @@ async def bulk_update_dashboard_items(
     for update in payload:
         fields = {name: getattr(update, name) for name in update.model_fields_set if name != "item_id"}
         try:
-            await admin_repo.update_dashboard_item(session, update.item_id, **fields)
+            await admin_repo.update_dashboard_item(
+                session, update.item_id, dashboard_id=dashboard_id, **fields
+            )
         except ValueError as exc:
             raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     return await admin_repo.list_dashboard_items_admin(session, dashboard_id)
@@ -251,6 +318,14 @@ async def bulk_update_dashboard_items(
 async def attach_dashboard_item(
     dashboard_id: int, payload: AttachItemRequest, session: AsyncSession = Depends(get_db_session)
 ) -> dict:
+    # Nothing in SQLite stops an item pointing at a dashboard or service that doesn't exist (no
+    # FK enforcement, see app.db.models) - it would sit there invisibly until some later row
+    # happened to be given that id.
+    await _require_dashboard(session, dashboard_id)
+    model = {"proxy_host": ProxyHost, "guest": Guest, "custom_service": CustomService}[payload.kind]
+    if await session.get(model, payload.id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"no such {payload.kind}: {payload.id}")
+
     kwargs = {
         "proxy_host": {"proxy_host_id": payload.id},
         "guest": {"guest_id": payload.id},
@@ -282,11 +357,11 @@ async def list_discovered_services(session: AsyncSession = Depends(get_db_sessio
 
 
 class CategoryCreate(BaseModel):
-    name: str
+    name: Name
 
 
 class CategoryUpdate(BaseModel):
-    name: str | None = None
+    name: Name | None = None
     sort_order: int | None = None
 
 
@@ -303,6 +378,7 @@ async def list_categories(
 async def create_category(
     dashboard_id: int, payload: CategoryCreate, session: AsyncSession = Depends(get_db_session)
 ) -> dict:
+    await _require_dashboard(session, dashboard_id)
     category = await admin_repo.create_category(session, dashboard_id, name=payload.name)
     return _category_out(category)
 
@@ -314,7 +390,7 @@ async def update_category(
     payload: CategoryUpdate,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
-    fields = payload.model_dump(exclude_unset=True)
+    fields = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
     try:
         category = await admin_repo.update_category(session, dashboard_id, category_id, **fields)
     except ValueError as exc:
@@ -346,6 +422,10 @@ async def update_service(
     """Backing for the "Dienste" admin page's edit row for an auto-discovered service - logo,
     name and link are global identity, not per-dashboard (see app.dashboard_view)."""
     fields = payload.model_dump(exclude_unset=True)
+    if "custom_name" in fields:
+        fields["custom_name"] = (fields["custom_name"] or "").strip() or None
+    if "custom_url" in fields:
+        fields["custom_url"] = _clean_url(fields["custom_url"])
     try:
         await admin_repo.set_service_details(session, kind, service_id, **fields)
     except ValueError as exc:
@@ -357,13 +437,13 @@ async def update_service(
 
 
 class CustomServiceCreate(BaseModel):
-    name: str
+    name: Name
     url: str | None = None
     logo_id: int | None = None
 
 
 class CustomServiceUpdate(BaseModel):
-    name: str | None = None
+    name: Name | None = None
     url: str | None = None
     logo_id: int | None = None
 
@@ -377,9 +457,12 @@ async def list_custom_services(session: AsyncSession = Depends(get_db_session)) 
 async def create_custom_service(
     payload: CustomServiceCreate, session: AsyncSession = Depends(get_db_session)
 ) -> dict:
-    service = await admin_repo.create_custom_service(
-        session, name=payload.name, url=payload.url, logo_id=payload.logo_id
-    )
+    try:
+        service = await admin_repo.create_custom_service(
+            session, name=payload.name, url=_clean_url(payload.url), logo_id=payload.logo_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     return _custom_service_out(service)
 
 
@@ -388,6 +471,8 @@ async def update_custom_service(
     service_id: int, payload: CustomServiceUpdate, session: AsyncSession = Depends(get_db_session)
 ) -> dict:
     fields = payload.model_dump(exclude_unset=True)
+    if "url" in fields:
+        fields["url"] = _clean_url(fields["url"])
     try:
         service = await admin_repo.update_custom_service(session, service_id, **fields)
     except ValueError as exc:
@@ -420,7 +505,12 @@ async def create_logo(
 ) -> dict:
     if file.content_type not in _ALLOWED_LOGO_CONTENT_TYPES:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"unsupported image type: {file.content_type}")
+    name = name.strip()
+    if not name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "name must not be empty")
     data = await file.read()
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "the uploaded file is empty")
     if len(data) > _MAX_LOGO_SIZE_BYTES:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "image too large (max 2MB)")
 
@@ -445,7 +535,7 @@ async def search_logo_catalog(q: str = Query(default="")) -> list[dict]:
     try:
         return await dashboard_icons.search_catalog(q)
     except httpx.HTTPError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Katalog nicht erreichbar: {exc}") from exc
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"icon catalog unreachable: {exc}") from exc
 
 
 class CatalogImportRequest(BaseModel):
@@ -456,10 +546,14 @@ class CatalogImportRequest(BaseModel):
 async def import_logo_from_catalog(
     payload: CatalogImportRequest, session: AsyncSession = Depends(get_db_session)
 ) -> dict:
+    # importing the same icon twice would just leave two identical entries in the library
+    existing = await admin_repo.get_logo_by_name(session, payload.slug)
+    if existing is not None:
+        return _logo_out(existing)
     try:
         data, content_type, aliases = await dashboard_icons.fetch_icon(payload.slug)
     except httpx.HTTPError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Katalog nicht erreichbar: {exc}") from exc
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"icon catalog unreachable: {exc}") from exc
     except ValueError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
 

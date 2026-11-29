@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.websockets import WebSocketState
@@ -32,6 +34,7 @@ from app.version_check import fetch_latest_release, is_update_available
 # Docker image, where the Dockerfile COPYs CHANGELOG.md next to the app/ directory under /srv.
 CHANGELOG_PATH = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
 VERSION_CHECK_INTERVAL_SECONDS = 6 * 3600
+HOUSEKEEPING_INTERVAL_SECONDS = 3600
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("dashboard")
@@ -89,13 +92,23 @@ class DashboardConnectionManager:
             for websocket, user_id in list(self._connections.items()):
                 user = await session.get(User, user_id)
                 if user is None or not user.is_active:
-                    self.disconnect(websocket)
+                    await self._drop(websocket)
                     continue
                 try:
                     payload = await _build_dashboard_payload(session, user)
                     await websocket.send_json(payload)
                 except Exception:  # noqa: BLE001 - a dead/misbehaving socket must never break the others
-                    self.disconnect(websocket)
+                    await self._drop(websocket)
+
+    async def _drop(self, websocket: WebSocket) -> None:
+        """Forget a socket AND close it. Merely forgetting it would leave the browser believing
+        it's still connected - it would then wait forever for pushes that never come, without
+        ever falling back to polling or reconnecting."""
+        self.disconnect(websocket)
+        try:
+            await websocket.close(code=1011)
+        except Exception:  # noqa: BLE001 - already gone is exactly what we wanted
+            pass
 
 
 ws_manager = DashboardConnectionManager()
@@ -142,7 +155,7 @@ async def poll_npm_once() -> None:
 
     state["npm_error"] = None
     state["generated_at"] = datetime.now(timezone.utc).isoformat()
-    logger.info("NPM poll complete: %d hosts upserted", len(hosts))
+    logger.debug("NPM poll complete: %d hosts upserted", len(hosts))
     await ws_manager.broadcast()
 
 
@@ -151,7 +164,7 @@ async def poll_proxmox_once() -> None:
         state["proxmox_error"] = "Proxmox not configured"
         return
     try:
-        guests = await proxmox_client.list_guests()
+        listing = await proxmox_client.poll()
     except Exception as exc:  # noqa: BLE001
         # See the matching comment in poll_npm_once() - never let an empty str(exc) result in
         # a silently-missing error banner on the dashboard.
@@ -159,13 +172,20 @@ async def poll_proxmox_once() -> None:
         logger.warning("Proxmox poll failed: %s", exc)
         return
 
+    guests = listing.guests
     async with get_sessionmaker()() as session:
-        await repository.upsert_guests(session, guests)
+        await repository.upsert_guests(session, guests, listing.incomplete_nodes)
         await repository.ensure_default_dashboard_items(session)
 
-    state["proxmox_error"] = None
+    # A node that couldn't be read isn't a failed poll - everything else is fresh - but its
+    # guests are showing last-known data, which the dashboard should say rather than hide.
+    state["proxmox_error"] = (
+        "node unreachable: " + ", ".join(sorted(listing.incomplete_nodes))
+        if listing.incomplete_nodes
+        else None
+    )
     state["generated_at"] = datetime.now(timezone.utc).isoformat()
-    logger.info("Proxmox poll complete: %d guests upserted", len(guests))
+    logger.debug("Proxmox poll complete: %d guests upserted", len(guests))
     await ws_manager.broadcast()
 
 
@@ -206,27 +226,64 @@ async def version_check_loop() -> None:
         await asyncio.sleep(VERSION_CHECK_INTERVAL_SECONDS)
 
 
+async def housekeeping_loop() -> None:
+    """Expired sessions are already rejected at login-check time; this only stops their rows
+    from piling up in the table forever."""
+    while True:
+        await asyncio.sleep(HOUSEKEEPING_INTERVAL_SECONDS)
+        try:
+            async with get_sessionmaker()() as session:
+                await repository.delete_orphaned_rows(session)
+        except Exception:  # noqa: BLE001
+            logger.exception("Unexpected error in housekeeping loop")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await init_models()
     async with get_sessionmaker()() as session:
         await ensure_bootstrap_admin(session)
         await repository.ensure_default_dashboard(session)
+        await repository.delete_orphaned_rows(session)
 
-    npm_task = asyncio.create_task(npm_poll_loop())
-    proxmox_task = asyncio.create_task(proxmox_poll_loop())
-    version_task = asyncio.create_task(version_check_loop())
+    if not settings.cookie_secret:
+        logger.warning(
+            "COOKIE_SECRET is not set - using a random one for this run. Logins keep working, "
+            "but an SSO login that is in progress during a restart has to be started again."
+        )
+    if not npm_client and not proxmox_client:
+        logger.warning("Neither NPM nor Proxmox is configured - the dashboard will only show custom services.")
+
+    tasks = [
+        asyncio.create_task(npm_poll_loop()),
+        asyncio.create_task(proxmox_poll_loop()),
+        asyncio.create_task(version_check_loop()),
+        asyncio.create_task(housekeeping_loop()),
+    ]
     yield
-    npm_task.cancel()
-    proxmox_task.cancel()
-    version_task.cancel()
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 app = FastAPI(title="HiveDash", lifespan=lifespan)
 
 # Holds only the transient OIDC state/nonce during the login redirect round-trip - not the app's
 # own login session, which is DB-backed (see app/auth/routes.py, app/db/models.Session).
-app.add_middleware(SessionMiddleware, secret_key=settings.cookie_secret or "dev-only-insecure-secret")
+# No hardcoded fallback secret: a value that's public in this repo would let anyone forge that cookie.
+app.add_middleware(SessionMiddleware, secret_key=settings.cookie_secret or secrets.token_urlsafe(32))
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if request.url.path.startswith("/api/"):
+        # API answers are per-user and change constantly - never let a browser or proxy reuse one
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
 
 app.include_router(auth_router)
 app.include_router(admin_router)
@@ -282,7 +339,7 @@ async def get_version() -> dict:
 @app.get("/api/changelog")
 async def get_changelog() -> dict:
     try:
-        markdown = CHANGELOG_PATH.read_text()
+        markdown = CHANGELOG_PATH.read_text(encoding="utf-8")
     except OSError:
         markdown = ""
     return {"markdown": markdown}
@@ -291,6 +348,7 @@ async def get_changelog() -> dict:
 @app.get("/api/logos/{logo_id}/image")
 async def get_logo_image(
     logo_id: int,
+    request: Request,
     _user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> Response:
@@ -300,7 +358,19 @@ async def get_logo_image(
     logo = await admin_repository.get_logo(session, logo_id)
     if logo is None:
         raise HTTPException(404, "no such logo")
-    return Response(content=logo.data, media_type=logo.content_type)
+    # A logo's bytes never change once stored (replacing one creates a new id), so the browser
+    # may keep it - without this every tile image is fetched again on each page load.
+    etag = '"' + hashlib.sha256(logo.data).hexdigest()[:32] + '"'
+    headers = {
+        "Cache-Control": "private, max-age=86400",
+        "ETag": etag,
+        # An SVG is a document that can carry script. Shown via <img> it's inert, but opened
+        # directly as a page it would run with this site's login - the sandbox rules that out.
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    }
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(content=logo.data, media_type=logo.content_type, headers=headers)
 
 
 app.mount("/", SPAStaticFiles(directory="app/static", html=True), name="static")
