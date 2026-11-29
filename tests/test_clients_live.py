@@ -13,6 +13,7 @@ from app.clients.npm import NpmClient
 from app.clients.proxmox import ProxmoxClient
 
 npm_login_calls = 0
+ip_lookup_calls = 0
 
 
 class FakeHandler(BaseHTTPRequestHandler):
@@ -59,15 +60,32 @@ class FakeHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/api2/json/nodes":
-            self._send_json({"data": [{"node": "pve"}]})
+            # "pve" predates the status field in this fake (must count as online); pve-off is a
+            # powered-down cluster member; pve-broken is online but its guest list errors out
+            self._send_json({"data": [
+                {"node": "pve"},
+                {"node": "pve-off", "status": "offline"},
+                {"node": "pve-broken", "status": "online"},
+            ]})
             return
         if self.path == "/api2/json/nodes/pve/qemu":
-            self._send_json({"data": [{"vmid": 100, "name": "test-vm", "status": "running", "cpu": 0.1, "mem": 111, "maxmem": 222}]})
+            self._send_json({"data": [
+                {"vmid": 100, "name": "test-vm", "status": "running", "cpu": 0.1, "mem": 111, "maxmem": 222},
+                {"vmid": 900, "name": "debian-template", "status": "stopped", "template": 1},
+            ]})
+            return
+        if self.path == "/api2/json/nodes/pve-broken/qemu":
+            self._send_json({"data": []})
+            return
+        if self.path == "/api2/json/nodes/pve-broken/lxc":
+            self._send_json({"error": "boom"}, 500)
             return
         if self.path == "/api2/json/nodes/pve/lxc":
             self._send_json({"data": []})
             return
         if self.path == "/api2/json/nodes/pve/qemu/100/agent/network-get-interfaces":
+            global ip_lookup_calls
+            ip_lookup_calls += 1
             self._send_json(
                 {
                     "data": {
@@ -109,6 +127,13 @@ async def main():
     assert g.name == "test-vm"
     assert g.status == "running"
     assert g.ip_addresses == ["10.0.0.9"], g.ip_addresses  # loopback filtered out
+    # (the template on the same node is not a guest worth a tile - hence exactly one above)
+
+    # nodes whose guests could NOT be read are reported, so the caller won't prune their guests
+    listing = await px.poll()
+    assert listing.incomplete_nodes == {"pve-off", "pve-broken"}, listing.incomplete_nodes
+    assert [g.ip_addresses for g in listing.guests] == [["10.0.0.9"]]
+    assert ip_lookup_calls == 1, "IPs are cached between polls, not looked up again every time"
 
     server.shutdown()
     print("All live-client tests passed.")

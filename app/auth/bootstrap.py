@@ -25,7 +25,7 @@ async def ensure_bootstrap_admin(session: AsyncSession) -> None:
 
     session.add(
         User(
-            email=settings.bootstrap_admin_email,
+            email=settings.bootstrap_admin_email.strip().lower(),
             password_hash=hash_password(settings.bootstrap_admin_password),
             role="admin",
         )

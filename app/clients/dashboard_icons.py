@@ -11,6 +11,7 @@ Two ways this gets used:
 from __future__ import annotations
 
 import re
+import time
 
 import httpx
 
@@ -37,7 +38,12 @@ _CONTENT_TYPE_BY_EXTENSION = {
     "webp": "image/webp",
 }
 
+_METADATA_TTL_SECONDS = 24 * 3600
+_FAILURE_BACKOFF_SECONDS = 300
+
 _cached_metadata: dict | None = None
+_cached_at = 0.0
+_retry_after = 0.0
 
 
 def _icon_url(slug: str, base: str) -> str:
@@ -55,21 +61,42 @@ def _icon_url(slug: str, base: str) -> str:
 # background (see admin-logos.html) let an admin see and avoid/replace the rare bad case instead.
 
 
-async def _load_metadata() -> dict:
-    global _cached_metadata
-    if _cached_metadata is None:
+async def _load_metadata(*, force: bool = False) -> dict:
+    """The catalog index, cached in memory and refreshed once a day.
+
+    After a failed download nothing is retried for a few minutes: the poll loop asks for this on
+    behalf of every logo-less service, and on a host without internet access each attempt would
+    otherwise hang until the timeout, over and over. `force` (an admin explicitly searching)
+    skips that pause. A stale copy is always preferred over an error."""
+    global _cached_metadata, _cached_at, _retry_after
+    now = time.monotonic()
+    if _cached_metadata is not None and now - _cached_at < _METADATA_TTL_SECONDS:
+        return _cached_metadata
+    if now < _retry_after and not force:
+        if _cached_metadata is not None:
+            return _cached_metadata
+        raise httpx.TransportError("dashboard-icons catalog unreachable (retrying later)")
+    try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.get(METADATA_URL)
             resp.raise_for_status()
-            _cached_metadata = resp.json()
-    return _cached_metadata
+            metadata = resp.json()
+        if not isinstance(metadata, dict):
+            raise ValueError("unexpected dashboard-icons metadata format")
+    except (httpx.HTTPError, ValueError):
+        _retry_after = now + _FAILURE_BACKOFF_SECONDS
+        if _cached_metadata is not None:
+            return _cached_metadata
+        raise
+    _cached_metadata, _cached_at = metadata, now
+    return metadata
 
 
 async def search_catalog(query: str, limit: int = 24) -> list[dict]:
     query = _normalize(query)
     if not query:
         return []
-    metadata = await _load_metadata()
+    metadata = await _load_metadata(force=True)
 
     results = []
     for slug, info in metadata.items():

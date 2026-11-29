@@ -5,6 +5,7 @@ export interface Translations {
   nav: {
     settings: string;
     logout: string;
+    toggleTheme: string;
     account: string;
   };
   login: {
@@ -14,6 +15,10 @@ export interface Translations {
     or: string;
     ssoButton: string;
     invalidCredentials: string;
+    tooManyAttempts: string;
+    serverUnreachable: string;
+    ssoFailed: string;
+    accountInactive: string;
   };
   dashboard: {
     updated: string;
@@ -37,6 +42,11 @@ export interface Translations {
     moveFailed: string;
     searchPlaceholder: string;
     searchEngineLabel: string;
+    filterPlaceholder: string;
+    noFilterMatches: string;
+    loading: string;
+    emptyTitle: string;
+    emptyHint: string;
   };
   tile: {
     cpu: string;
@@ -164,6 +174,12 @@ export interface Translations {
       confirmDelete: string;
       createFailed: string;
       actionFailed: string;
+      setPassword: string;
+      newPasswordPlaceholder: string;
+      passwordSet: string;
+      passwordTooShort: string;
+      cancel: string;
+      you: string;
       deleteFailed: string;
     };
   };
@@ -186,6 +202,7 @@ export interface Translations {
     save: string;
     passwordMismatch: string;
     passwordEmpty: string;
+    passwordTooShort: string;
     passwordChanged: string;
     changeFailed: string;
     ssoManaged: string;

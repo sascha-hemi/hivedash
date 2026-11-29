@@ -5,6 +5,58 @@ All notable changes to HiveDash are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+
+- Tile filter on the dashboard: type to narrow down the tiles, `/` to jump into the field,
+  `Enter` to open the only match.
+- Light/dark theme switch in the navbar (remembered per browser).
+- Admins can set a new password for any user under Settings → Users.
+- A failing NPM/Proxmox connection now stays visible as a badge next to the "updated" time for
+  as long as it lasts, instead of only as a toast that disappears after a few seconds.
+- Loading and empty states on the dashboard.
+- Brute-force protection for the password login, a minimum password length of 8 characters, and
+  a container health check.
+- `COOKIE_SECURE=auto` (new default): login cookies are marked Secure exactly when the dashboard
+  is reached over HTTPS, so signing in over plain `http://host:port` no longer fails silently.
+
+### Changed
+
+- Proxmox guest IP addresses are looked up in parallel and cached for a minute instead of one
+  request per guest on every poll - a large cluster no longer makes each poll take seconds.
+- Proxmox templates no longer show up as tiles.
+- Newly discovered services are added at the end of the default dashboard instead of in between
+  tiles that were arranged by hand.
+- A link entered without a scheme (`nas.lan:5000`) is saved as `http://nas.lan:5000`.
+- A service running with only one of NPM/Proxmox configured no longer shows a "not configured"
+  error toast on every page load.
+- Changing a password signs that account out on all other devices; locking or deleting a user
+  ends their sessions immediately.
+
+### Fixed
+
+- **Data loss:** when one Proxmox cluster node was offline or failed to answer, all of its guests
+  were deleted from the dashboard along with their names, logos, links and per-dashboard
+  curation. They are now kept until the node can be read again.
+- Migrating a guest to another node no longer resets its name, logo, link and placement.
+- A stopped guest no longer splits off from its proxy host's tile (its last known IP addresses
+  are kept for matching).
+- Removing a proxy host or guest left its dashboard entries behind; because SQLite re-uses ids,
+  a later, unrelated service could silently inherit that entry's hidden flag or category - or
+  appear on a custom dashboard it was never added to.
+- **Security:** deleting a user left their login sessions behind; for the same id-reuse reason,
+  the deleted user's browser could end up signed in as the next account created.
+- Without internet access (or with GitHub unreachable) every poll could stall for a long time
+  retrying the icon catalog once per service, while holding the database locked.
+- Login now ignores upper/lower case in the email address.
+- A failed SSO login ends on the login page with a message instead of a bare server error.
+- Editing a user's email to one that already exists returned a server error; an empty password
+  sent to the admin API was stored as a valid empty password; unknown roles were accepted.
+- A live-update connection that failed server-side was left half-open, so that browser stopped
+  receiving updates without ever reconnecting.
+- Uploaded SVG logos can no longer run scripts when opened directly; logo images are now cached
+  by the browser instead of being re-downloaded on every page load.
+- Occasional "database is locked" errors under concurrent writes (SQLite now runs in WAL mode).
+
 ## [1.1.0] - 2026-08-28
 
 ### Added

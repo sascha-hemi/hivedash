@@ -7,7 +7,18 @@ import {
   moveItemInArray,
   transferArrayItem,
 } from '@angular/cdk/drag-drop';
-import { Component, OnDestroy, OnInit, effect, inject, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  HostListener,
+  OnDestroy,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TranslatePipe, TranslateService } from '@ngx-translate/core';
 
@@ -27,6 +38,22 @@ const TILE_COLUMN_CLASSES: Record<TileSize, string> = {
   medium: 'col-sm-6 col-lg-4 col-xl-3',
   large: 'col-sm-12 col-lg-6 col-xl-4',
 };
+
+function isRealSourceError(message: string | null | undefined): message is string {
+  return !!message && !message.endsWith('not configured') && message !== 'not polled yet';
+}
+
+function tileMatches(tile: Tile, query: string): boolean {
+  const haystack: Array<string | number | null | undefined> = [tile.name];
+  if (tile.type === 'service') {
+    haystack.push(...tile.domain_names, tile.forward_host, tile.vm?.name, tile.vm?.node, tile.vm?.vmid);
+  } else if (tile.type === 'infrastructure') {
+    haystack.push(tile.node, tile.vmid, ...(tile.ip_addresses ?? []));
+  } else {
+    haystack.push(tile.href);
+  }
+  return haystack.some((value) => value != null && String(value).toLowerCase().includes(query));
+}
 
 @Component({
   selector: 'app-dashboard-page',
@@ -67,6 +94,38 @@ export class DashboardPage implements OnInit, OnDestroy {
   readonly editMode = signal(false);
   readonly savingEdit = signal(false);
 
+  /** Quick filter over the tiles already on screen (not the web search next to it). */
+  readonly filter = signal('');
+  private readonly filterInput = viewChild<ElementRef<HTMLInputElement>>('filterInput');
+
+  /** What the template renders. While editing - or with no filter typed - these are the very
+   * same section/tile arrays held in `data`, which onTileDrop() relies on to recognise which
+   * section a tile was dropped into. Only an active filter produces narrowed copies. */
+  readonly sections = computed<DashboardSection[]>(() => {
+    const all = this.data()?.sections ?? [];
+    const query = this.filter().trim().toLowerCase();
+    if (!query || this.editMode()) return all;
+    return all
+      .map((section) => ({ ...section, tiles: section.tiles.filter((t) => tileMatches(t, query)) }))
+      .filter((section) => section.tiles.length > 0);
+  });
+
+  readonly isFiltering = computed(() => !!this.filter().trim() && !this.editMode());
+  readonly isEmpty = computed(() => {
+    const d = this.data();
+    return !!d && d.sections.every((s) => s.tiles.length === 0);
+  });
+  /** A source that is failing right now - shown for as long as it lasts, unlike the one-off
+   * toast, so stale numbers are never mistaken for live ones. */
+  readonly sourceProblems = computed(() => {
+    const errors = this.data()?.errors;
+    if (!errors) return [];
+    return [
+      { label: 'NPM', message: errors.npm },
+      { label: 'Proxmox', message: errors.proxmox },
+    ].filter((s): s is { label: string; message: string } => isRealSourceError(s.message));
+  });
+
   newCategoryName = '';
 
   constructor() {
@@ -97,7 +156,9 @@ export class DashboardPage implements OnInit, OnDestroy {
     getLast: () => string | null,
     setLast: (value: string | null) => void,
   ): void {
-    if (message && message !== getLast()) {
+    // "not configured" isn't a failure - running with only one of the two sources is a normal
+    // setup and shouldn't greet every page load with an error toast.
+    if (isRealSourceError(message) && message !== getLast()) {
       this.toast.show(`${label}: ${message}`);
     }
     setLast(message);
@@ -147,6 +208,28 @@ export class DashboardPage implements OnInit, OnDestroy {
     }, interval);
   }
 
+  /** "/" jumps to the tile filter (unless the user is already typing somewhere), Escape clears it. */
+  @HostListener('document:keydown', ['$event'])
+  onKeydown(event: KeyboardEvent): void {
+    const target = event.target as HTMLElement | null;
+    const typing = !!target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable);
+    if (event.key === '/' && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      this.filterInput()?.nativeElement.focus();
+    } else if (event.key === 'Escape' && target === this.filterInput()?.nativeElement) {
+      this.filter.set('');
+      this.filterInput()?.nativeElement.blur();
+    }
+  }
+
+  /** Enter in the filter opens the tile if exactly one is left - type a few letters, hit Enter. */
+  openSingleMatch(): void {
+    const tiles = this.sections().flatMap((s) => s.tiles);
+    if (this.isFiltering() && tiles.length === 1 && tiles[0].href) {
+      window.open(tiles[0].href, '_blank', 'noopener');
+    }
+  }
+
   get generatedAtLabel(): string {
     const d = this.data();
     if (!d?.generated_at) return this.translate.instant('dashboard.noDataYet');
@@ -177,6 +260,7 @@ export class DashboardPage implements OnInit, OnDestroy {
       this.editMode.set(false);
       await this.refresh(); // reconcile with the authoritative server state we've been ignoring
     } else {
+      this.filter.set(''); // editing always works on the full, unfiltered grid
       this.editMode.set(true);
     }
   }

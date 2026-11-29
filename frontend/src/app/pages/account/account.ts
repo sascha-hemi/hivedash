@@ -38,6 +38,10 @@ export class AccountPage implements OnInit {
       this.toast.show(this.translate.instant('account.passwordEmpty'));
       return;
     }
+    if (this.newPassword.length < 8) {
+      this.toast.show(this.translate.instant('account.passwordTooShort'));
+      return;
+    }
     if (this.newPassword !== this.confirmPassword) {
       this.toast.show(this.translate.instant('account.passwordMismatch'));
       return;
@@ -58,7 +62,7 @@ export class AccountPage implements OnInit {
   }
 
   private extractError(err: unknown, fallback: string): string {
-    const detail = (err as { error?: { detail?: string } })?.error?.detail;
-    return detail ?? fallback;
+    const detail = (err as { error?: { detail?: unknown } })?.error?.detail;
+    return typeof detail === 'string' ? detail : fallback;
   }
 }

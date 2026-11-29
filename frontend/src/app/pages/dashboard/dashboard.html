@@ -9,6 +9,27 @@
             @if (ws.reconnecting()) {
               <span class="ms-2"><span class="spinner-border spinner-border-sm me-1"></span>{{ 'dashboard.reconnecting' | translate }}</span>
             }
+            @for (problem of sourceProblems(); track problem.label) {
+              <span class="badge bg-red-lt ms-2" [title]="problem.message">
+                <i class="ti ti-alert-triangle me-1"></i>{{ problem.label }}: {{ problem.message }}
+              </span>
+            }
+          </div>
+        </div>
+        <div class="col-auto">
+          <div class="input-icon" style="width: 200px">
+            <span class="input-icon-addon"><i class="ti ti-filter"></i></span>
+            <input
+              #filterInput
+              class="form-control"
+              type="search"
+              [ngModel]="filter()"
+              (ngModelChange)="filter.set($event)"
+              (keydown.enter)="openSingleMatch()"
+              [disabled]="editMode()"
+              [placeholder]="'dashboard.filterPlaceholder' | translate"
+              [attr.aria-label]="'dashboard.filterPlaceholder' | translate"
+            />
           </div>
         </div>
         <div class="col-auto">
@@ -43,8 +64,24 @@
         </div>
       }
 
-      <div cdkDropListGroup>
-        @for (section of data()?.sections ?? []; track section.id ?? section.name) {
+      @if (!data()) {
+        <div class="text-center text-secondary py-5">
+          <span class="spinner-border spinner-border-sm me-2"></span>{{ 'dashboard.loading' | translate }}
+        </div>
+      } @else if (isEmpty() && !editMode()) {
+        <div class="empty">
+          <div class="empty-icon"><i class="ti ti-layout-grid" style="font-size: 2.5rem"></i></div>
+          <p class="empty-title">{{ 'dashboard.emptyTitle' | translate }}</p>
+          <p class="empty-subtitle text-secondary">{{ 'dashboard.emptyHint' | translate }}</p>
+        </div>
+      } @else if (isFiltering() && sections().length === 0) {
+        <div class="text-center text-secondary py-5">
+          {{ 'dashboard.noFilterMatches' | translate: { query: filter().trim() } }}
+        </div>
+      }
+
+      <div cdkDropListGroup [hidden]="!data() || (isEmpty() && !editMode())">
+        @for (section of sections(); track section.id ?? section.name) {
           <div class="mb-4">
             <div class="d-flex align-items-center mb-3 gap-2">
               @if (editMode() && section.id !== null) {

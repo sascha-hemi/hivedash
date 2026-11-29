@@ -23,6 +23,7 @@ from app.clients.proxmox import Guest  # noqa: E402
 from app.db import admin_repository, repository  # noqa: E402
 from app.db.engine import get_sessionmaker, init_models  # noqa: E402
 from app.db.models import Category, DashboardItem, Logo  # noqa: E402
+from app.db.models import Guest as GuestRow  # noqa: E402
 from app.db.models import ProxyHost as ProxyHostRow  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
@@ -154,9 +155,6 @@ async def main():
     # logo exists - this is the bug logo_locked fixes: logo_id IS NULL used to be indistinguishable
     # between "never evaluated yet" and "admin deliberately removed it", so the self-healing
     # COALESCE would silently reassign the very logo the admin just cleared.
-    # host3 is kept in every upsert call alongside host4 here - passing only [host4] would prune
-    # host3 and, via SQLite's rowid reuse, disturb the dangling DashboardItem step 6 below relies
-    # on (a pre-existing, unrelated fragility - not something to make worse here).
     host4 = host(4, forward_host="10.0.0.8", domain_names=["plexy2.example.com"])
     async with sessionmaker() as session:
         await repository.upsert_proxy_hosts(session, [host3, host4])  # auto-matches an existing logo
@@ -194,9 +192,7 @@ async def main():
         assert [c["name"] for c in categories] == ["First", "Second"], "must be ordered by sort_order"
 
         cat_id = categories[0]["id"]
-        # inner join to ProxyHostRow, not just "any item with a non-null proxy_host_id" - a
-        # dangling DashboardItem from a since-pruned host can still exist (SQLite never enforces
-        # ondelete=CASCADE here), and would otherwise be picked ambiguously by plain .first().
+        await repository.ensure_default_dashboard_items(session)  # attaches hosts 3 and 4
         row = (
             await session.execute(
                 select(DashboardItem).join(ProxyHostRow, DashboardItem.proxy_host_id == ProxyHostRow.id)
@@ -211,6 +207,100 @@ async def main():
         categorized = [r for r in resolved if r.category_id == cat_id]
         assert len(categorized) == 1
         assert categorized[0].item_id == row.id
+
+    # 7. pruning a host/guest takes its dashboard items with it. SQLite re-uses the freed row id
+    # for the next insert, so an item left behind would silently attach itself - hidden flag,
+    # category and all - to whatever unrelated service is discovered next.
+    async with sessionmaker() as session:
+        await repository.upsert_proxy_hosts(session, [host(49), host(50)])
+        await repository.upsert_guests(session, [guest(100)])
+        await repository.ensure_default_dashboard_items(session)
+        dash = await repository.ensure_default_dashboard(session)
+        host50_row_id = (
+            await session.execute(select(ProxyHostRow.id).where(ProxyHostRow.npm_host_id == 50))
+        ).scalar_one()
+        item = (
+            await session.execute(select(DashboardItem).where(DashboardItem.proxy_host_id == host50_row_id))
+        ).scalar_one()
+        item.visible = False  # the admin hid host 50
+        await session.commit()
+
+    async with sessionmaker() as session:
+        await repository.upsert_proxy_hosts(session, [host(49)])  # host 50 is gone from NPM
+        await repository.upsert_proxy_hosts(session, [host(49), host(51)])  # an unrelated new host appears
+        await repository.ensure_default_dashboard_items(session)
+        host51_row_id = (
+            await session.execute(select(ProxyHostRow.id).where(ProxyHostRow.npm_host_id == 51))
+        ).scalar_one()
+        assert host51_row_id == host50_row_id, "precondition: SQLite re-used the freed id"
+        item = (
+            await session.execute(select(DashboardItem).where(DashboardItem.proxy_host_id == host51_row_id))
+        ).scalar_one()
+        assert item.visible is True, "the new host must not inherit the pruned host's hidden flag"
+
+    # 8. newly discovered services are appended after everything already on the default dashboard
+    async with sessionmaker() as session:
+        dash = await repository.ensure_default_dashboard(session)
+        highest_before = max(
+            (await session.execute(select(DashboardItem.sort_order).where(DashboardItem.dashboard_id == dash.id))).scalars()
+        )
+        await repository.upsert_proxy_hosts(session, [host(49), host(51), host(52)])
+        await repository.ensure_default_dashboard_items(session)
+        new_row_id = (
+            await session.execute(select(ProxyHostRow.id).where(ProxyHostRow.npm_host_id == 52))
+        ).scalar_one()
+        new_item = (
+            await session.execute(select(DashboardItem).where(DashboardItem.proxy_host_id == new_row_id))
+        ).scalar_one()
+        assert new_item.sort_order > highest_before
+
+    # 9. a node that couldn't be read this poll keeps its guests (and their curation) - only a
+    # guest missing from a node that WAS read is really gone.
+    async with sessionmaker() as session:
+        await repository.upsert_guests(session, [guest(100, node="pve"), guest(200, node="pve2")])
+    async with sessionmaker() as session:
+        await repository.upsert_guests(session, [guest(100, node="pve")], incomplete_nodes={"pve2"})
+        assert {g.vmid for g in await repository.load_guests(session)} == {100, 200}
+    async with sessionmaker() as session:
+        await repository.upsert_guests(session, [guest(100, node="pve")])  # pve2 read fine: 200 is gone
+        assert {g.vmid for g in await repository.load_guests(session)} == {100}
+
+    # 10. a guest migrated to another node keeps its row - and with it name/link/logo overrides
+    # and every dashboard's curation - instead of being pruned and re-created from scratch.
+    async with sessionmaker() as session:
+        guest_row = (await session.execute(select(GuestRow).where(GuestRow.vmid == 100))).scalar_one()
+        guest_row_id = guest_row.id
+        guest_row.custom_name = "My NAS"
+        await session.commit()
+    async with sessionmaker() as session:
+        await repository.upsert_guests(session, [guest(100, node="pve2")])
+        rows = (await session.execute(select(GuestRow))).scalars().all()
+        assert len(rows) == 1 and rows[0].id == guest_row_id, "same row, not a new one"
+        assert rows[0].node == "pve2" and rows[0].custom_name == "My NAS"
+
+    # 11. a stopped guest reports no IPs - the last known ones are kept, so it stays matched to
+    # its proxy host instead of the tile splitting in two. Unless another guest now reports that
+    # address live (DHCP handed it on).
+    async with sessionmaker() as session:
+        stopped = guest(100, node="pve2", status="stopped")
+        stopped.ip_addresses = []
+        await repository.upsert_guests(session, [stopped])
+        assert (await repository.load_guests(session))[0].ip_addresses == ["10.0.0.9"]
+
+        taker = guest(300, node="pve2")  # running, reports 10.0.0.9 itself
+        await repository.upsert_guests(session, [stopped, taker])
+        by_vmid = {g.vmid: g for g in await repository.load_guests(session)}
+        assert by_vmid[100].ip_addresses == [] and by_vmid[300].ip_addresses == ["10.0.0.9"]
+
+    # 12. startup housekeeping removes references nothing else would ever clean up
+    async with sessionmaker() as session:
+        dash = await repository.ensure_default_dashboard(session)
+        session.add(DashboardItem(dashboard_id=dash.id, guest_id=987654))  # left by an older version
+        await session.commit()
+        await repository.delete_orphaned_rows(session)
+        assert (
+            await session.execute(select(DashboardItem).where(DashboardItem.guest_id == 987654))
+        ).scalar_one_or_none() is None
 
     os.remove(TMP_DB)
     print("All db_repository tests passed.")

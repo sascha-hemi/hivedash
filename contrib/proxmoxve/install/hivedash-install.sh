@@ -103,7 +103,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/opt/hivedash
 EnvironmentFile=/opt/hivedash_data/hivedash.env
-ExecStart=/opt/hivedash/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+ExecStart=/opt/hivedash/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*
 Restart=on-failure
 RestartSec=5
 

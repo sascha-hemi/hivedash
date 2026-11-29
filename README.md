@@ -128,12 +128,28 @@ Pick whichever fits your setup - all three run the exact same application.
 
    ```bash
    curl http://localhost:8081/api/health
-   curl http://localhost:8081/api/dashboard | jq .
    ```
+
+   Then open `http://<server>:8081` and sign in with the bootstrap admin account.
 
    If something's wrong: `docker compose logs -f` - NPM and Proxmox errors show up there in
    plain language (e.g. 401 on a wrong password/token) and are also surfaced right on the
    dashboard page itself as an error banner, instead of leaving the page blank.
+
+**Good to know**
+
+- **Backup:** everything lives in one SQLite database on the `dashboard-data` volume
+  (`/srv/data` inside the container). Back up the whole folder, not just `dashboard.db` - the
+  `-wal` file next to it holds the most recent changes.
+- **Updating:** `docker compose pull && docker compose up -d`. Database migrations run
+  automatically on start. The account page shows when a newer release is available.
+- **HTTPS:** put the dashboard behind a reverse proxy with TLS (e.g. Nginx Proxy Manager itself,
+  with *Websockets Support* enabled for live updates). With the default `COOKIE_SECURE=auto` login
+  works both that way and over plain `http://<server>:8081`.
+- **Locked out?** Five wrong passwords in a row pause logins for that account from your address
+  for five minutes. A forgotten password can be reset by any admin under Settings → Users.
+- **Shortcuts:** press `/` on the dashboard to filter tiles, `Enter` to open the only match,
+  `Esc` to clear.
 
 ### Option 2: Proxmox VE Community Script
 
