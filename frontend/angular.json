@@ -32,6 +32,8 @@
             "styles": [
               "node_modules/@tabler/core/dist/css/tabler.min.css",
               "node_modules/@tabler/icons-webfont/dist/tabler-icons.min.css",
+              "node_modules/@fontsource-variable/geist/index.css",
+              "node_modules/@fontsource-variable/geist-mono/index.css",
               "src/styles.scss"
             ],
             "scripts": [

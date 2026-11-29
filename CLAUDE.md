@@ -296,12 +296,16 @@ dedicated Angular wrapper; `tabler-angular` is archived/outdated) plus `@tabler/
   refresh, but *only* when `DashboardWsService.connected()` is currently false - e.g. a proxy that
   strips websocket upgrades, or a connection still reconnecting.
   `service-card`/`infra-card`/`custom-card` render the three tile `type`s
-  (`service`/`infrastructure`/`custom`); `service-card`/`infra-card` are a direct port of the old
-  vanilla-JS tile templates (same status-dot semantics, same CPU/RAM stat line) — **the tile
-  UX/information content is not meant to be redesigned**, only reskinned/prettied in Tabler's
-  card + `avatar` classes (logo image if `logo_url` is set, otherwise a deterministic color +
-  initial letter via `core/format.ts`); `custom-card` is the same shape minus VM stats, for a
-  `CustomService` tile.
+  (`service`/`infrastructure`/`custom`) with one shared visual language - the `hd-tile*` classes
+  in `src/styles.scss`: avatar (logo on white if `logo_url` is set, otherwise the name's initial),
+  name, a written status next to the dot, CPU/RAM bars for a running guest, and a monospace meta
+  line. A container query collapses a tile to name + dot + bars at the "small" tile size. The
+  summary above the grid (`summarize()` in `dashboard.ts`) is derived purely from the tiles the
+  current user's dashboard shows - no extra API - so it can never disagree with the grid.
+- `src/styles.scss` - the look: Tabler stays the component library, re-themed through its own
+  CSS variables; all colors come from the `--hd-*` variables defined once per theme at the top of
+  that file (never hardcode a color further down). Fonts are bundled via `@fontsource-variable`
+  (wired in `angular.json`), deliberately not loaded from a font CDN.
 - `src/app/pages/admin/services/admin-services.ts` — the "Dienste" page: a table of every
   auto-discovered service (`GET /api/admin/services/discovered`) with editable logo/name/url per
   row (`PATCH /api/admin/services/{kind}/{id}`, global — not per-dashboard), plus full CRUD for

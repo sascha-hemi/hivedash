@@ -5,6 +5,15 @@ All notable changes to HiveDash are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- New look for the whole interface: a calmer, near-monochrome theme (light and dark), a floating
+  top bar, and bundled Geist fonts (no font CDN, works offline).
+- The dashboard opens with a summary - services online, guests running, average CPU and RAM in
+  use, plus one status cell per tile - and jump links to each section.
+- Tiles show CPU and RAM as bars, a written status next to the dot, and the domain under the
+  name. In the "small" tile size they shrink to name, status dot and bars.
+
 ## [1.2.0] - 2026-11-29
 
 ### Added

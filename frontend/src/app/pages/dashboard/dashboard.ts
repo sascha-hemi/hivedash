@@ -26,6 +26,7 @@ import { AdminService } from '../../core/admin.service';
 import { AuthService } from '../../core/auth.service';
 import { DashboardService } from '../../core/dashboard.service';
 import { DashboardWsService } from '../../core/dashboard-ws.service';
+import { formatBytes, percent } from '../../core/format';
 import { DashboardResponse, DashboardSection, Tile, TileSize } from '../../core/models';
 import { ToastService } from '../../core/toast.service';
 import { SearchBar } from '../../search/search-bar';
@@ -41,6 +42,91 @@ const TILE_COLUMN_CLASSES: Record<TileSize, string> = {
 
 function isRealSourceError(message: string | null | undefined): message is string {
   return !!message && !message.endsWith('not configured') && message !== 'not polled yet';
+}
+
+interface SummaryCell {
+  name: string;
+  /** ok = up, bad = a service that should answer but doesn't, idle = a guest that is switched
+   * off (usually on purpose), none = nothing to report (a plain link). */
+  state: 'ok' | 'bad' | 'idle' | 'none';
+}
+
+interface Summary {
+  servicesOnline: number;
+  servicesTotal: number;
+  guestsRunning: number;
+  guestsTotal: number;
+  nodes: number;
+  cpuPercent: number | null;
+  ramPercent: number | null;
+  ramUsed: string;
+  ramTotal: string;
+  cells: SummaryCell[];
+  offline: string[];
+  stopped: string[];
+}
+
+const RING_CIRCUMFERENCE = 2 * Math.PI * 40;
+
+/** Everything in the summary is derived from the tiles this user's dashboard actually shows -
+ * the same data the grid below renders, so the two can never disagree, and a user on a curated
+ * dashboard isn't shown totals for services they aren't meant to see. */
+function summarize(sections: DashboardSection[]): Summary | null {
+  const tiles = sections.flatMap((s) => s.tiles);
+  if (tiles.length === 0) return null;
+
+  const cells: SummaryCell[] = [];
+  const offline: string[] = [];
+  const stopped: string[] = [];
+  const guests: Array<{ node: string; status: string; cpu: number | null; mem: number | null; maxmem: number | null }> = [];
+  let servicesOnline = 0;
+  let servicesTotal = 0;
+
+  for (const tile of tiles) {
+    if (tile.type === 'service') {
+      if (tile.vm) guests.push(tile.vm);
+      if (tile.online === null || tile.online === undefined) {
+        cells.push({ name: tile.name, state: 'none' });
+        continue;
+      }
+      servicesTotal++;
+      if (tile.online) servicesOnline++;
+      else offline.push(tile.name);
+      cells.push({ name: tile.name, state: tile.online ? 'ok' : 'bad' });
+    } else if (tile.type === 'infrastructure') {
+      guests.push(tile);
+      cells.push({ name: tile.name, state: tile.status === 'running' ? 'ok' : 'idle' });
+    } else {
+      cells.push({ name: tile.name, state: 'none' });
+    }
+  }
+  for (const tile of tiles) {
+    const guest = tile.type === 'service' ? tile.vm : tile.type === 'infrastructure' ? tile : null;
+    if (guest && guest.status !== 'running') stopped.push(guest.name);
+  }
+
+  const running = guests.filter((g) => g.status === 'running');
+  const withCpu = running.filter((g) => g.cpu != null);
+  const withMem = running.filter((g) => g.mem != null && !!g.maxmem);
+  const mem = withMem.reduce((sum, g) => sum + (g.mem ?? 0), 0);
+  const maxmem = withMem.reduce((sum, g) => sum + (g.maxmem ?? 0), 0);
+
+  return {
+    servicesOnline,
+    servicesTotal,
+    guestsRunning: running.length,
+    guestsTotal: guests.length,
+    nodes: new Set(running.map((g) => g.node)).size,
+    cpuPercent: withCpu.length
+      ? percent(withCpu.reduce((sum, g) => sum + (g.cpu ?? 0), 0) / withCpu.length)
+      : null,
+    ramPercent: maxmem ? percent(mem, maxmem) : null,
+    ramUsed: formatBytes(mem),
+    ramTotal: formatBytes(maxmem),
+    cells,
+    offline,
+    stopped: [...new Set(stopped)],
+  };
 }
 
 function tileMatches(tile: Tile, query: string): boolean {
@@ -109,6 +195,10 @@ export class DashboardPage implements OnInit, OnDestroy {
       .map((section) => ({ ...section, tiles: section.tiles.filter((t) => tileMatches(t, query)) }))
       .filter((section) => section.tiles.length > 0);
   });
+
+  readonly summary = computed(() => summarize(this.data()?.sections ?? []));
+  /** Jump targets under the summary - only sections that currently have something in them. */
+  readonly chipSections = computed(() => (this.data()?.sections ?? []).filter((s) => s.tiles.length > 0));
 
   readonly isFiltering = computed(() => !!this.filter().trim() && !this.editMode());
   readonly isEmpty = computed(() => {
@@ -228,6 +318,19 @@ export class DashboardPage implements OnInit, OnDestroy {
     if (this.isFiltering() && tiles.length === 1 && tiles[0].href) {
       window.open(tiles[0].href, '_blank', 'noopener');
     }
+  }
+
+  ringDash(percentValue: number): string {
+    const filled = (Math.max(percentValue, 1) / 100) * RING_CIRCUMFERENCE;
+    return `${filled.toFixed(1)} ${RING_CIRCUMFERENCE.toFixed(1)}`;
+  }
+
+  sectionDomId(section: DashboardSection): string {
+    return section.id !== null ? `section-${section.id}` : `section-${section.name}`;
+  }
+
+  scrollToSection(section: DashboardSection): void {
+    document.getElementById(this.sectionDomId(section))?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   get generatedAtLabel(): string {

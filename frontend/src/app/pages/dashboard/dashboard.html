@@ -1,170 +1,234 @@
-<div class="page-wrapper">
-  <div class="page-header d-print-none">
-    <div class="container-xl">
-      <div class="row align-items-center">
-        <div class="col">
-          <h2 class="page-title">{{ data()?.dashboard?.name || 'HiveDash' }}</h2>
-          <div class="text-secondary">
-            {{ generatedAtLabel }}
-            @if (ws.reconnecting()) {
-              <span class="ms-2"><span class="spinner-border spinner-border-sm me-1"></span>{{ 'dashboard.reconnecting' | translate }}</span>
+<div class="hd-page">
+  <div class="hd-hero">
+    <div class="hd-hero-title">
+      <div class="hd-live">
+        @if (ws.reconnecting()) {
+          <span class="spinner-border spinner-border-sm"></span>{{ 'dashboard.reconnecting' | translate }}
+        } @else {
+          <span class="hd-dot" [class.is-idle]="!ws.connected()"></span>
+          @if (ws.connected()) {
+            {{ 'dashboard.live' | translate }} ·
+          }
+          {{ generatedAtLabel }}
+        }
+        @for (problem of sourceProblems(); track problem.label) {
+          <span class="hd-problem" [title]="problem.message">
+            <i class="ti ti-alert-triangle"></i>{{ problem.label }}: {{ problem.message }}
+          </span>
+        }
+      </div>
+      <h1>{{ data()?.dashboard?.name || 'HiveDash' }}</h1>
+    </div>
+    <div class="hd-tools d-print-none">
+      <div class="input-icon" style="width: 200px">
+        <span class="input-icon-addon"><i class="ti ti-filter"></i></span>
+        <input
+          #filterInput
+          class="form-control"
+          type="search"
+          [ngModel]="filter()"
+          (ngModelChange)="filter.set($event)"
+          (keydown.enter)="openSingleMatch()"
+          [disabled]="editMode()"
+          [placeholder]="'dashboard.filterPlaceholder' | translate"
+          [attr.aria-label]="'dashboard.filterPlaceholder' | translate"
+        />
+      </div>
+      <app-search-bar></app-search-bar>
+      @if (auth.isAdmin()) {
+        <button
+          type="button"
+          class="btn"
+          [class.btn-primary]="!editMode()"
+          [class.btn-outline-secondary]="editMode()"
+          (click)="toggleEditMode()"
+        >
+          @if (editMode()) {
+            <i class="ti ti-check me-1"></i>{{ 'dashboard.done' | translate }}
+          } @else {
+            <i class="ti ti-edit me-1"></i>{{ 'dashboard.arrange' | translate }}
+          }
+        </button>
+      }
+    </div>
+  </div>
+
+  @if (editMode() && savingEdit()) {
+    <div class="text-secondary small">
+      <span class="spinner-border spinner-border-sm me-1"></span>{{ 'dashboard.saving' | translate }}
+    </div>
+  }
+
+  @if (!data()) {
+    <div class="text-center text-secondary py-5">
+      <span class="spinner-border spinner-border-sm me-2"></span>{{ 'dashboard.loading' | translate }}
+    </div>
+  } @else if (isEmpty() && !editMode()) {
+    <div class="empty">
+      <div class="empty-icon"><i class="ti ti-layout-grid" style="font-size: 2.5rem"></i></div>
+      <p class="empty-title">{{ 'dashboard.emptyTitle' | translate }}</p>
+      <p class="empty-subtitle text-secondary">{{ 'dashboard.emptyHint' | translate }}</p>
+    </div>
+  } @else if (isFiltering() && sections().length === 0) {
+    <div class="text-center text-secondary py-5">
+      {{ 'dashboard.noFilterMatches' | translate: { query: filter().trim() } }}
+    </div>
+  }
+
+  @if (summary(); as s) {
+    @if (!editMode() && !isFiltering()) {
+      <section class="hd-summary">
+        <div class="hd-panel hd-panel-main">
+          <div class="hd-figures">
+            @if (s.servicesTotal > 0) {
+              <div>
+                <div class="hd-label">{{ 'dashboard.servicesOnline' | translate }}</div>
+                <div class="hd-figure">{{ s.servicesOnline }}<small> / {{ s.servicesTotal }}</small></div>
+              </div>
             }
-            @for (problem of sourceProblems(); track problem.label) {
-              <span class="badge bg-red-lt ms-2" [title]="problem.message">
-                <i class="ti ti-alert-triangle me-1"></i>{{ problem.label }}: {{ problem.message }}
-              </span>
+            @if (s.guestsTotal > 0) {
+              <div>
+                <div class="hd-label">{{ 'dashboard.guestsRunning' | translate }}</div>
+                <div class="hd-figure">{{ s.guestsRunning }}<small> / {{ s.guestsTotal }}</small></div>
+              </div>
             }
           </div>
+          <div class="d-flex flex-column gap-2">
+            <div class="hd-cells" role="img" [attr.aria-label]="'dashboard.statusOverview' | translate">
+              @for (cell of s.cells; track $index) {
+                <span class="hd-cell" [class.is-bad]="cell.state === 'bad'" [class.is-idle]="cell.state === 'idle'" [class.is-none]="cell.state === 'none'" [title]="cell.name"></span>
+              }
+            </div>
+            <div class="hd-callouts">
+              @if (s.offline.length) {
+                <span>{{ 'dashboard.unreachable' | translate: { names: s.offline.join(', ') } }}</span>
+              }
+              @if (s.stopped.length) {
+                <span>{{ 'dashboard.stoppedList' | translate: { names: s.stopped.join(', ') } }}</span>
+              }
+              @if (!s.offline.length && !s.stopped.length) {
+                <span>{{ 'dashboard.allGood' | translate }}</span>
+              }
+            </div>
+          </div>
         </div>
-        <div class="col-auto">
-          <div class="input-icon" style="width: 200px">
-            <span class="input-icon-addon"><i class="ti ti-filter"></i></span>
+
+        @if (s.cpuPercent !== null) {
+          <div class="hd-panel hd-panel-ring">
+            <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
+              <circle class="hd-ring-track" cx="48" cy="48" r="40" fill="none" stroke-width="10"></circle>
+              <circle class="hd-ring-cpu" cx="48" cy="48" r="40" fill="none" stroke-width="10" stroke-linecap="round" [attr.stroke-dasharray]="ringDash(s.cpuPercent)" transform="rotate(-90 48 48)"></circle>
+            </svg>
+            <div>
+              <div class="hd-label">{{ 'dashboard.cpuAverage' | translate }}</div>
+              <div class="hd-figure-md">{{ s.cpuPercent }} %</div>
+              <div class="hd-note">{{ 'dashboard.cpuAverageNote' | translate: { guests: s.guestsRunning, nodes: s.nodes } }}</div>
+            </div>
+          </div>
+        }
+        @if (s.ramPercent !== null) {
+          <div class="hd-panel hd-panel-ring">
+            <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
+              <circle class="hd-ring-track" cx="48" cy="48" r="40" fill="none" stroke-width="10"></circle>
+              <circle class="hd-ring-ram" cx="48" cy="48" r="40" fill="none" stroke-width="10" stroke-linecap="round" [attr.stroke-dasharray]="ringDash(s.ramPercent)" transform="rotate(-90 48 48)"></circle>
+            </svg>
+            <div>
+              <div class="hd-label">{{ 'dashboard.ramUsed' | translate }}</div>
+              <div class="hd-figure-md">{{ s.ramUsed }}</div>
+              <div class="hd-note">{{ 'dashboard.ramOf' | translate: { total: s.ramTotal } }}</div>
+            </div>
+          </div>
+        }
+      </section>
+    }
+  }
+
+  @if (!editMode() && !isFiltering() && chipSections().length > 1) {
+    <nav class="hd-chips d-print-none" [attr.aria-label]="'dashboard.sectionsNav' | translate">
+      @for (section of chipSections(); track section.id ?? section.name) {
+        <button type="button" class="hd-chip" (click)="scrollToSection(section)">
+          {{ sectionLabel(section) }} <small>{{ section.tiles.length }}</small>
+        </button>
+      }
+    </nav>
+  }
+
+  <div cdkDropListGroup class="d-flex flex-column gap-4" [hidden]="!data() || (isEmpty() && !editMode())">
+    @for (section of sections(); track section.id ?? section.name) {
+      <section [id]="sectionDomId(section)" [hidden]="!editMode() && section.tiles.length === 0">
+        <div class="d-flex align-items-center mb-3 gap-2">
+          @if (editMode() && section.id !== null) {
             <input
-              #filterInput
-              class="form-control"
-              type="search"
-              [ngModel]="filter()"
-              (ngModelChange)="filter.set($event)"
-              (keydown.enter)="openSingleMatch()"
-              [disabled]="editMode()"
-              [placeholder]="'dashboard.filterPlaceholder' | translate"
-              [attr.aria-label]="'dashboard.filterPlaceholder' | translate"
+              class="form-control form-control-sm w-auto"
+              [ngModel]="section.name"
+              (change)="renameCategory(section, $any($event.target).value)"
             />
-          </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" (click)="moveCategory(section, -1)">
+              <i class="ti ti-chevron-up"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" (click)="moveCategory(section, 1)">
+              <i class="ti ti-chevron-down"></i>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger" (click)="deleteCategory(section)">
+              <i class="ti ti-trash"></i>
+            </button>
+          } @else {
+            <h2 class="hd-section-title">
+              {{ sectionLabel(section) }} <small>{{ section.tiles.length }}</small>
+            </h2>
+          }
         </div>
-        <div class="col-auto">
-          <app-search-bar></app-search-bar>
-        </div>
-        @if (auth.isAdmin()) {
-          <div class="col-auto">
-            <button
-              type="button"
-              class="btn"
-              [class.btn-primary]="!editMode()"
-              [class.btn-outline-secondary]="editMode()"
-              (click)="toggleEditMode()"
+
+        <div
+          class="row g-3"
+          [class.edit-zone]="editMode()"
+          cdkDropList
+          cdkDropListOrientation="mixed"
+          [cdkDropListData]="section.tiles"
+          [cdkDropListDisabled]="!editMode()"
+          (cdkDropListDropped)="onTileDrop($event)"
+        >
+          @for (tile of section.tiles; track tile.item_id) {
+            <div
+              class="tile-wrapper"
+              [class]="tileColumnClass()"
+              [class.editing]="editMode()"
+              cdkDrag
+              [cdkDragDisabled]="!editMode()"
             >
               @if (editMode()) {
-                <i class="ti ti-check me-1"></i>{{ 'dashboard.done' | translate }}
-              } @else {
-                <i class="ti ti-edit me-1"></i>{{ 'dashboard.edit' | translate }}
-              }
-            </button>
-          </div>
-        }
-      </div>
-    </div>
-  </div>
-
-  <div class="page-body">
-    <div class="container-xl">
-      @if (editMode() && savingEdit()) {
-        <div class="text-secondary small mb-2">
-          <span class="spinner-border spinner-border-sm me-1"></span>{{ 'dashboard.saving' | translate }}
-        </div>
-      }
-
-      @if (!data()) {
-        <div class="text-center text-secondary py-5">
-          <span class="spinner-border spinner-border-sm me-2"></span>{{ 'dashboard.loading' | translate }}
-        </div>
-      } @else if (isEmpty() && !editMode()) {
-        <div class="empty">
-          <div class="empty-icon"><i class="ti ti-layout-grid" style="font-size: 2.5rem"></i></div>
-          <p class="empty-title">{{ 'dashboard.emptyTitle' | translate }}</p>
-          <p class="empty-subtitle text-secondary">{{ 'dashboard.emptyHint' | translate }}</p>
-        </div>
-      } @else if (isFiltering() && sections().length === 0) {
-        <div class="text-center text-secondary py-5">
-          {{ 'dashboard.noFilterMatches' | translate: { query: filter().trim() } }}
-        </div>
-      }
-
-      <div cdkDropListGroup [hidden]="!data() || (isEmpty() && !editMode())">
-        @for (section of sections(); track section.id ?? section.name) {
-          <div class="mb-4">
-            <div class="d-flex align-items-center mb-3 gap-2">
-              @if (editMode() && section.id !== null) {
-                <input
-                  class="form-control form-control-sm w-auto"
-                  [ngModel]="section.name"
-                  (change)="renameCategory(section, $any($event.target).value)"
-                />
-                <button type="button" class="btn btn-sm btn-outline-secondary" (click)="moveCategory(section, -1)">
-                  <i class="ti ti-chevron-up"></i>
-                </button>
-                <button type="button" class="btn btn-sm btn-outline-secondary" (click)="moveCategory(section, 1)">
-                  <i class="ti ti-chevron-down"></i>
-                </button>
-                <button type="button" class="btn btn-sm btn-outline-danger" (click)="deleteCategory(section)">
-                  <i class="ti ti-trash"></i>
-                </button>
-              } @else {
-                <h3 class="mb-0">
-                  {{ sectionLabel(section) }}
-                  <span class="text-secondary fw-normal">({{ section.tiles.length }})</span>
-                </h3>
-              }
-            </div>
-
-            <div
-              class="row row-cards mb-2"
-              [class.edit-zone]="editMode()"
-              cdkDropList
-              cdkDropListOrientation="mixed"
-              [cdkDropListData]="section.tiles"
-              [cdkDropListDisabled]="!editMode()"
-              (cdkDropListDropped)="onTileDrop($event)"
-            >
-              @for (tile of section.tiles; track tile.item_id) {
-                <div
-                  class="tile-wrapper"
-                  [class]="tileColumnClass()"
-                  [class.editing]="editMode()"
-                  cdkDrag
-                  [cdkDragDisabled]="!editMode()"
-                >
-                  @if (editMode()) {
-                    <div class="edit-drag-handle" cdkDragHandle>
-                      <i class="ti ti-grip-vertical"></i>
-                      <span>{{ 'dashboard.drag' | translate }}</span>
-                    </div>
-                  }
-                  @if (tile.type === 'service') {
-                    <app-service-card [tile]="tile"></app-service-card>
-                  } @else if (tile.type === 'infrastructure') {
-                    <app-infra-card [tile]="tile"></app-infra-card>
-                  } @else {
-                    <app-custom-card [tile]="tile"></app-custom-card>
-                  }
-                </div>
-              } @empty {
-                <div class="col text-secondary">
-                  @if (editMode()) {
-                    {{ 'dashboard.dragTilesHere' | translate }}
-                  } @else {
-                    {{ 'dashboard.noEntries' | translate }}
-                  }
+                <div class="edit-drag-handle" cdkDragHandle>
+                  <i class="ti ti-grip-vertical"></i>
+                  <span>{{ 'dashboard.drag' | translate }}</span>
                 </div>
               }
+              @if (tile.type === 'service') {
+                <app-service-card [tile]="tile"></app-service-card>
+              } @else if (tile.type === 'infrastructure') {
+                <app-infra-card [tile]="tile"></app-infra-card>
+              } @else {
+                <app-custom-card [tile]="tile"></app-custom-card>
+              }
             </div>
-          </div>
-        }
-      </div>
-
-      @if (editMode()) {
-        <div class="input-group mb-4" style="max-width: 320px">
-          <input
-            class="form-control"
-            [(ngModel)]="newCategoryName"
-            [placeholder]="'dashboard.newCategory' | translate"
-            (keydown.enter)="addCategory()"
-          />
-          <button type="button" class="btn btn-outline-primary" (click)="addCategory()">
-            <i class="ti ti-plus"></i>
-          </button>
+          } @empty {
+            <div class="col text-secondary">{{ 'dashboard.dragTilesHere' | translate }}</div>
+          }
         </div>
-      }
-    </div>
+      </section>
+    }
   </div>
+
+  @if (editMode()) {
+    <div class="input-group" style="max-width: 320px">
+      <input
+        class="form-control"
+        [(ngModel)]="newCategoryName"
+        [placeholder]="'dashboard.newCategory' | translate"
+        (keydown.enter)="addCategory()"
+      />
+      <button type="button" class="btn btn-outline-primary" (click)="addCategory()">
+        <i class="ti ti-plus"></i>
+      </button>
+    </div>
+  }
 </div>

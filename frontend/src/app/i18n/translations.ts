@@ -5,6 +5,7 @@ export interface Translations {
   nav: {
     settings: string;
     logout: string;
+    dashboard: string;
     toggleTheme: string;
     account: string;
   };
@@ -42,6 +43,19 @@ export interface Translations {
     moveFailed: string;
     searchPlaceholder: string;
     searchEngineLabel: string;
+    live: string;
+    arrange: string;
+    servicesOnline: string;
+    guestsRunning: string;
+    cpuAverage: string;
+    cpuAverageNote: string;
+    ramUsed: string;
+    ramOf: string;
+    unreachable: string;
+    stoppedList: string;
+    allGood: string;
+    statusOverview: string;
+    sectionsNav: string;
     filterPlaceholder: string;
     noFilterMatches: string;
     loading: string;
@@ -55,6 +69,9 @@ export interface Translations {
     statusUnknown: string;
     online: string;
     offline: string;
+    running: string;
+    stopped: string;
+    customService: string;
   };
   admin: {
     shell: {
