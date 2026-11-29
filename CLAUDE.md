@@ -94,6 +94,18 @@ alembic revision --autogenerate -m "..."   # DATABASE_PATH env var controls whic
 alembic upgrade head
 ```
 
+### Releasing
+
+1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh,
+   empty `## [Unreleased]` above it. Commit to `main`.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+CI (`.github/workflows/ci.yml`) does the rest: tests, publishes the image to GHCR with the version
+tags, then the `release` job creates the GitHub Release using that changelog section as its notes.
+The Release - not the tag - is what the in-app update hint (`app/version_check.py`) and
+`contrib/proxmoxve/standalone-install.sh` treat as "latest". The job fails if the changelog has no
+section for the tagged version.
+
 ## Architecture
 
 ### Backend (`app/`)
