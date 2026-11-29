@@ -266,12 +266,25 @@ async def lifespan(_: FastAPI):
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
+OIDC_STATE_COOKIE = "oidc_state"
+
 app = FastAPI(title="HiveDash", lifespan=lifespan)
 
 # Holds only the transient OIDC state/nonce during the login redirect round-trip - not the app's
 # own login session, which is DB-backed (see app/auth/routes.py, app/db/models.Session).
 # No hardcoded fallback secret: a value that's public in this repo would let anyone forge that cookie.
-app.add_middleware(SessionMiddleware, secret_key=settings.cookie_secret or secrets.token_urlsafe(32))
+#
+# session_cookie must NOT be the middleware's default "session": that is the login cookie's name
+# (app/auth/routes.py). Authlib empties this middleware session in the OIDC callback, the
+# middleware then appends a "delete my cookie" header after the login cookie was set, and with a
+# shared name the browser throws away the login it was just given (tests/test_oidc_callback.py).
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.cookie_secret or secrets.token_urlsafe(32),
+    session_cookie=OIDC_STATE_COOKIE,
+    max_age=600,  # only has to outlive one trip to the identity provider and back
+    same_site="lax",  # the way back from the provider is a cross-site top-level navigation
+)
 
 
 @app.middleware("http")

@@ -34,11 +34,14 @@ EXPOSE 8000
 # The DB lives on a mounted volume (see docker-compose.yml) - migrations run on every start so a
 # schema change never needs a manual step, and are a no-op when already up to date.
 #
-# --proxy-headers/--forwarded-allow-ips: the container is normally reached through a reverse proxy
+# --proxy-headers + FORWARDED_ALLOW_IPS: the container is normally reached through a reverse proxy
 # (e.g. Nginx Proxy Manager itself). Trusting its X-Forwarded-Proto is how the app learns the
 # visitor actually came in over HTTPS - which decides whether login cookies get the Secure flag
-# (COOKIE_SECURE=auto, see app/config.py).
+# (COOKIE_SECURE=auto, see app/config.py). uvicorn reads FORWARDED_ALLOW_IPS from the environment
+# itself; "*" is the default here because the proxy's address inside a Docker network is not
+# known in advance - narrow it down in .env (see .env.example).
+ENV FORWARDED_ALLOW_IPS="*"
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)" || exit 1
 
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers"]

@@ -55,6 +55,7 @@ python tests/test_admin_logos.py       # logo upload/list/delete + dangling-refe
 python tests/test_clients_live.py      # NpmClient/ProxmoxClient against a local fake HTTP server
 python tests/test_version_check.py     # pure version parsing/comparison logic, no network
 python tests/test_security.py          # login brake, session invalidation, admin API validation, URL normalization
+python tests/test_oidc_callback.py     # OIDC callback with Authlib mocked: login cookie survives, state cookie has its own name
 ```
 
 `tests/fake_backend.py` is not a test — a standalone fake NPM+Proxmox server for manual smoke
@@ -93,6 +94,18 @@ dev/tests via `init_models()` — see `app/db/engine.py`):
 alembic revision --autogenerate -m "..."   # DATABASE_PATH env var controls which DB it targets
 alembic upgrade head
 ```
+
+### Releasing
+
+1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh,
+   empty `## [Unreleased]` above it. Commit to `main`.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+CI (`.github/workflows/ci.yml`) does the rest: tests, publishes the image to GHCR with the version
+tags, then the `release` job creates the GitHub Release using that changelog section as its notes.
+The Release - not the tag - is what the in-app update hint (`app/version_check.py`) and
+`contrib/proxmoxve/standalone-install.sh` treat as "latest". The job fails if the changelog has no
+section for the tagged version.
 
 ## Architecture
 
@@ -210,6 +223,9 @@ alembic upgrade head
     added per-route, not router-wide) — GETs, including admin-only GETs, don't need it.
   - Starlette's `SessionMiddleware` (added in `main.py`) holds only the transient OIDC
     state/nonce during the login redirect — it is unrelated to the app's own login session.
+    Its cookie is named `oidc_state` and must never be called `session` (the login cookie's
+    name): the middleware deletes its cookie at the end of the callback, which would take the
+    freshly set login cookie with it.
 - `app/routers/admin.py` — everything under `/api/admin`, gated by `require_admin` at the router
   level and `require_csrf` per mutating route. Never creates `ProxyHost`/`Guest` rows — discovery
   stays solely the pollers' job; this manages users, dashboard curation, the logo library, and
@@ -340,7 +356,8 @@ to polling `GET /api/dashboard` if the websocket isn't currently connected.
   (`admin_repository.delete_user_sessions`); the login route is throttled by
   `app/auth/rate_limit.FailureLimiter` (in-memory, per address+account and per account).
 - `COOKIE_SECURE` defaults to `auto` (`settings.cookie_secure_for(scheme)`), which relies on
-  uvicorn running with `--proxy-headers` (set in the Dockerfile and both installer scripts).
+  uvicorn running with `--proxy-headers` (set in the Dockerfile and both installer scripts);
+  the trusted proxy addresses come from `FORWARDED_ALLOW_IPS` (image default `*`).
 - Frontend: the dashboard template renders the `sections` computed, which returns the *same*
   array objects as `data().sections` unless a filter is active - drag-drop's section lookup
   depends on that identity, so the filter is cleared and disabled in edit mode. Theme is
